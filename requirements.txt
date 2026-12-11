@@ -1,0 +1,26 @@
+# ==============================================================================
+# SphereAlign-MMRec: Universal Dependencies
+# Supports macOS (Metal MPS / CPU) and Linux/Windows (NVIDIA CUDA / CPU)
+#
+# CUDA Installation Note (for NVIDIA GPU systems):
+#   For modern GPUs (including Blackwell / Hopper / sm_120):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+#   pip install -r requirements.txt
+# ==============================================================================
+
+# Core Deep Learning & Graph Neural Networks
+torch>=2.0.0
+torch-geometric>=2.3.0
+
+# Scientific Computing & Data Processing
+numpy>=1.22.0
+scipy>=1.8.0
+pandas>=1.4.0
+scikit-learn>=1.0.0
+matplotlib>=3.7.0
+
+# Terminal UI, Progress Bars & Configuration
+pyyaml>=6.0
+rich>=13.0.0
+tqdm>=4.64.0
+

@@ -1,0 +1,11 @@
+knn_k: [10]
+shrink: [10]
+# Per-modality L2 normalisation before the concatenated cosine (image rows have norm ~77, text ~1,
+# so without it the similarity is ~image-only). cos = image_weight*cos_v + (1-image_weight)*cos_t.
+# Validation grid w in {0.1,0.2,0.3} x k in {5,10,20} (baby/sports/clothing): k=10 best everywhere,
+# w=0.1 best on baby/sports and within 1.6% on clothing. False gives the original MMRec ItemKNNCBF.
+modality_norm: [True]
+image_weight: [0.1]
+req_training: False
+epochs: 1
+hyper_parameters: ['shrink', 'knn_k']

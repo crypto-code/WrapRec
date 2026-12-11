@@ -1,0 +1,11 @@
+embedding_size: 64
+n_layers: 2
+# False = upstream MMRec / original MMGCN behaviour: id_embedding and GCN.preference stay at their random
+# init (registered as buffers). With them frozen the reg term is a constant, so reg_weight has no effect.
+learn_id_pref: False
+reg_weight: [0.0001, 0, 0.00001, 0.001, 0.01, 0.1]
+# selected on baby validation Recall@20 (main.py always takes the lr from --lr; pass --lr 0.0005)
+learning_rate: [0.0005, 0.0001, 0.001, 0.005, 0.01]
+
+hyper_parameters: ["reg_weight", "learning_rate"]
+

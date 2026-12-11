@@ -1,0 +1,70 @@
+# ===== General Configuration =====
+
+# main.py uses the FIRST element of every list (no grid search), so the first elements are the
+# validation-selected baby config (valid R@20 0.1013): n_layers 2, fusion 0.4, cl 0.001, reg 3e-7
+# (paper baby values except cl_weight). With the official cl_weight 0.005, validation dips for
+# ~17 epochs while the InfoNCE terms dominate, so early stopping at patience 15 ends the run at epoch 1.
+# cl_weight 0.001 has no dip on baby; clothing still dips for ~11 epochs but recovers within patience 15. reg_weight is an L2 penalty on ALL parameters, including the trainable
+# 4096-d raw features, so values like 1e-4 swamp the BPR loss. Keep it at or below about 1e-6.
+embedding_size: 64
+n_layers: [2, 1, 3, 4]
+knn_k: 10
+is_sparse: True
+fusion_coeff: [0.4, 0.1, 0.2, 0.3, 0.5]
+tau: 0.2
+cl_weight: [0.001, 0.005, 0.01, 0.05, 0.1]
+reg_weight: [3e-7, 5e-6, 5e-7, 5e-8, 5e-9, 5e-10]
+
+# ===== Quick Start =====
+
+# ----- baby -----
+# embedding_size: 64
+# n_layers: [2]
+# knn_k: 10
+# is_sparse: True
+# fusion_coeff: [0.4]
+# tau: 0.2
+# cl_weight: [0.005]
+# reg_weight: [3e-7]
+
+# ----- sports -----
+# embedding_size: 64
+# n_layers: [3]
+# knn_k: 10
+# is_sparse: True
+# fusion_coeff: [0.3]
+# tau: 0.2
+# cl_weight: [0.005]
+# reg_weight: [5e-8]
+
+# ----- elec -----
+# embedding_size: 64
+# n_layers: [4]
+# knn_k: 10
+# is_sparse: True
+# fusion_coeff: [0.2]
+# tau: 0.2
+# cl_weight: [0.01]
+# reg_weight: [5e-10]
+
+# ----- microlens -----
+# embedding_size: 64
+# n_layers: [4]
+# knn_k: 10
+# is_sparse: True
+# fusion_coeff: [0.3]
+# tau: 0.2
+# cl_weight: [0.01]
+# reg_weight: [5e-9]
+
+# ----- clothing -----
+# embedding_size: 64
+# n_layers: [3]
+# knn_k: 10
+# is_sparse: True
+# fusion_coeff: [0.4]
+# tau: 0.2
+# cl_weight: [0.005]
+# reg_weight: [5e-8]
+
+hyper_parameters: ["n_layers", "fusion_coeff", "cl_weight", "reg_weight"]

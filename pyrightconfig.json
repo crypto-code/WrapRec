@@ -1,0 +1,34 @@
+{
+  "include": [
+    "src",
+    "main.py",
+    "scripts",
+    "tests"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    ".venv"
+  ],
+  "extraPaths": [
+    "src"
+  ],
+  "pythonVersion": "3.12",
+  "pythonPlatform": "Darwin",
+  "typeCheckingMode": "basic",
+  "reportMissingImports": false,
+  "reportMissingTypeStubs": false,
+  "reportIndexIssue": false,
+  "reportOptionalOperand": false,
+  "reportOptionalMemberAccess": false,
+  "reportOptionalSubscript": false,
+  "reportOptionalIterable": false,
+  "reportOptionalCall": false,
+  "reportPossiblyUnboundVariable": false,
+  "reportAttributeAccessIssue": false,
+  "reportArgumentType": false,
+  "reportCallIssue": false,
+  "reportOperatorIssue": false,
+  "reportGeneralTypeIssues": false,
+  "reportIncompatibleMethodOverride": false,
+  "reportAssignmentType": false
+}

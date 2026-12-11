@@ -1,0 +1,19 @@
+embedding_size: 64
+
+n_layers: 1
+# NOTE: MVGAE has no reg_weight term (the original also has none); --reg_weight is ignored.
+#reg_weight: [0.1, 0.01, 0.001, 0.0001, 0.00001]
+# main.py uses element [0] of each list (no grid search) -> best-on-baby-validation values first.
+# (main.py's --lr overrides learning_rate; pass --lr 0.01 for MVGAE.)
+learning_rate: [0.01, 0.001, 0.0001, 0.1]
+# KL weight: baby valid R@20 = 0.0591 (0.01), 0.0592 (0.1), 0.0668/0.0683 (1; lr 1e-3/1e-2)
+beta: [1, 0.1, 0.01]
+# True = upstream-MMRec negative (max score over all in-batch negatives); valid R@20 ~0.042 vs 0.067 on baby
+in_batch_max_neg: False
+# False = upstream/original: item-ID table `collaborative` and the GCN user `preference` tables stay FIXED at
+# their random init (checkpointed buffers); True = trainable Parameters.
+# baby, lr 0.01, beta 1: valid R@20 0.0701 frozen (test 0.0703, ep 33) vs 0.0683 trainable (test 0.0675, ep 45)
+learn_id_pref: False
+
+
+hyper_parameters: ["learning_rate", "beta"]
