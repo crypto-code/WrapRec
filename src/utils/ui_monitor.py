@@ -1,6 +1,6 @@
 # coding: utf-8
 """
-UI Monitor & Terminal Studio for SphereAlign-MMRec
+UI Monitor & Terminal Studio for CRAFT-MMRec
 Provides Rich terminal formatting, live batch progress tracking, real-time ETA,
 emoji-width-safe table alignment, and HTML-formatted markdown report generation.
 """
@@ -141,9 +141,9 @@ def detect_device():
 def render_benchmark_markdown(records, mode, device_name):
     """Render a mode-specific benchmark report with dataset/model deduplication."""
     mode = (mode or "raw").lower()
-    mode_label = "Aligned" if mode == "aligned" else "Baseline"
+    mode_label = "CRAFT" if mode == "craft" else "Baseline"
     mode_desc = (
-        "Aligned Features + Prior Fusion" if mode == "aligned" else "Raw Features"
+        "OC-BASA Features + Freq-SAPF Prior Fusion" if mode == "craft" else "Raw Features"
     )
 
     deduped = {}
@@ -166,7 +166,7 @@ def render_benchmark_markdown(records, mode, device_name):
     distinct_models = len({r["model"].lower() for r in deduped.values()})
 
     lines = report_header(
-        f"SphereAlign-MMRec {mode_label} Report ({mode_desc})",
+        f"CRAFT-MMRec {mode_label} Report ({mode_desc})",
         [
             ("Generated on", time.strftime("%Y-%m-%d %H:%M:%S")),
             ("Device", device_name),
@@ -213,7 +213,9 @@ def render_benchmark_markdown(records, mode, device_name):
 
 def _comparison_section(records, deduped, mode_label):
     """Test-split gains of a non-raw mode over the raw record of the same (dataset, model), with the
-    learned fusion weights stored in the record (significance: reports/improvement_significance.md).
+    learned Freq-SAPF gate stored in the record: alpha = softplus(b) at an item degree of 30, the slope
+    omega, and the mean alpha_i of tail (f < 30) and head (f >= 30) items (significance:
+    reports/improvement_significance.md).
     """
     raw = {
         (r["dataset"].lower(), r["model"].lower()): r
@@ -238,8 +240,9 @@ def _comparison_section(records, deduped, mode_label):
     out = [
         f"\n## {mode_label} vs Raw (test split)\n",
         f"Same model, same dataset, same hyperparameters; the raw record is the baseline run "
-        f"([`baseline_report.md`](baseline_report.md)). R@20 higher in **{wins}/{n}** cells. α is the prior weight "
-        f"learned with the model. Paired significance tests: "
+        f"([`baseline_report.md`](baseline_report.md)). R@20 higher in **{wins}/{n}** cells. α = softplus(b) is the prior "
+        f"weight at an item degree of 30 and ω the learned frequency slope (α_i = softplus(b + ω φ_i), φ_i > 0 "
+        f"for tail items); α tail / head are the mean α_i of items with degree < 30 / >= 30. Paired significance tests: "
         f"[`improvement_significance.md`](improvement_significance.md).\n",
     ]
     header = [
@@ -248,9 +251,10 @@ def _comparison_section(records, deduped, mode_label):
             H("Model", 2),
             H("Recall@20", colspan=3, bg=GROUP_BG["recall"]),
             H("NDCG@20", colspan=3, bg=GROUP_BG["ndcg"]),
-            H("Fusion", bg=GROUP_BG["stats"]),
+            H("Freq-SAPF Gate", colspan=4, bg=GROUP_BG["stats"]),
         ],
-        [H("Raw"), H(mode_label), H("Δ"), H("Raw"), H(mode_label), H("Δ"), H("α")],
+        [H("Raw"), H(mode_label), H("Δ"), H("Raw"), H(mode_label), H("Δ"),
+         H("α"), H("ω"), H("α tail"), H("α head")],
     ]
     groups = []
     for ds in sorted(pairs, key=str.lower):
@@ -266,6 +270,9 @@ def _comparison_section(records, deduped, mode_label):
                     C(f"{float(a['ndcg@20']):.4f}", COLORS["n20"], bold=True),
                     delta_cell(rel(a, b, "ndcg@20")),
                     f"{a['alpha']:.3f}" if "alpha" in a else "-",
+                    f"{a['omega']:+.3f}" if "omega" in a else "-",
+                    f"{a['alpha_tail']:.3f}" if a.get("alpha_tail") is not None else "-",
+                    f"{a['alpha_head']:.3f}" if a.get("alpha_head") is not None else "-",
                 ]
             )
         groups.append((ds.upper(), rows))
@@ -305,7 +312,7 @@ class TrainingStudioMonitor:
     def print_top_banner(self):
         banner_text = Text()
         banner_text.append(
-            f"⚡ SphereAlign-MMRec {self.banner_title} ⚡\n", style="bold yellow"
+            f"⚡ CRAFT-MMRec {self.banner_title} ⚡\n", style="bold yellow"
         )
         banner_text.append(
             f"Target Device: {self.device_name} | Platform: {sys.platform}\n",
@@ -687,6 +694,22 @@ class TrainingStudioMonitor:
             summary_table.add_column(
                 "Status", justify="center", style="bold bright_green", no_wrap=True
             )
+            show_gate = any("alpha" in r for r in distinct_jobs.values())
+            if show_gate:
+                summary_table.add_column(
+                    "α / ω (tail|head)", justify="right", style="cyan", no_wrap=True
+                )
+
+            def gate_cell(r):
+                if "alpha" not in r:
+                    return "-"
+                tail, head = r.get("alpha_tail"), r.get("alpha_head")
+                grp = (
+                    f" ({tail:.2f}|{head:.2f})"
+                    if tail is not None and head is not None
+                    else ""
+                )
+                return f"{r['alpha']:.2f} / {r.get('omega', 0.0):+.2f}{grp}"
 
             for r in distinct_jobs.values():
                 summary_table.add_row(
@@ -702,11 +725,12 @@ class TrainingStudioMonitor:
                     f"{r['ndcg@20']:.4f}",
                     f"{r['ndcg@50']:.4f}",
                     r["status"],
+                    *([gate_cell(r)] if show_gate else []),
                 )
             self.console.print(summary_table)
 
     def export_html_markdown_report(self, output_paths):
-        """Persist benchmark history and write separate raw/aligned Markdown reports."""
+        """Persist benchmark history and write separate raw/CRAFT Markdown reports."""
         import json
 
         if isinstance(output_paths, dict):

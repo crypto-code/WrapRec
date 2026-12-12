@@ -356,6 +356,16 @@ class Trainer(AbstractTrainer):
             save_dir, f"{model_name}-{dataset_name}-{mode_tag}-latest.pth"
         )
 
+        def drop_latest():
+            # <M>-<ds>-<tag>-latest.pth is only a mid-run resume point: once the run has finished
+            # (early stop or last epoch) and -best.pth exists, keep just the best checkpoint.
+            if os.path.exists(latest_ckpt_file) and os.path.exists(best_ckpt_file):
+                try:
+                    os.remove(latest_ckpt_file)
+                    self.logger.info(f"🧹 Run finished; removed resume file {latest_ckpt_file}")
+                except OSError as e:
+                    self.logger.warning(f"Could not remove {latest_ckpt_file}: {e}")
+
         # Resume support: check if existing latest checkpoint can be resumed
         resume_enabled = self.config.get("resume", True) and not self.config.get(
             "force_retrain", False
@@ -374,7 +384,7 @@ class Trainer(AbstractTrainer):
                 have = (ckpt.get("config") or {}).get("alignment_hash")
 
                 if want and have != want:
-                    # The aligned features were re-exported since this checkpoint: train from scratch.
+                    # The OC-BASA features were re-exported since this checkpoint: train from scratch.
                     self.logger.info(
                         f"[RESUME] {latest_ckpt_file} was trained on alignment {have}, current is "
                         f"{want}; starting fresh."
@@ -391,6 +401,7 @@ class Trainer(AbstractTrainer):
                     self.best_test_upon_valid = ckpt.get("best_test_upon_valid", {})
                     self.best_epoch = ckpt.get("best_epoch", ckpt_epoch + 1)
                     self.is_completed_run = True
+                    drop_latest()
                     if monitor:
                         monitor.finish_job(
                             best_valid_score=self.best_valid_score,
@@ -432,6 +443,7 @@ class Trainer(AbstractTrainer):
                 )
 
         stop_flag = False
+        diverged = False
         epoch_idx = self.start_epoch
         for epoch_idx in range(self.start_epoch, self.epochs):
             # train
@@ -439,7 +451,8 @@ class Trainer(AbstractTrainer):
             self.model.pre_epoch_processing()
             train_loss, _ = self._train_epoch(train_data, epoch_idx)
             if torch.is_tensor(train_loss):
-                # get nan loss
+                # get nan loss: keep the resume file, the run did not finish
+                diverged = True
                 break
             self.lr_scheduler.step()
 
@@ -518,8 +531,11 @@ class Trainer(AbstractTrainer):
                         os.replace(temp_best, best_ckpt_file)
                         self.logger.info(f"💾 Best checkpoint saved: {best_ckpt_file}")
 
-                # Persist latest checkpoint for resumption
-                if saved:
+                # Mid-run resume checkpoint (weights + Adam/scheduler state, ~2.5x the size of
+                # -best.pth). On by default; it is removed once the cell finishes, so only
+                # <model>-<dataset>-<tag>-best.pth stays. --no_save_latest turns it off (an
+                # interrupted cell then restarts from epoch 0).
+                if saved and self.config.get("save_latest", True):
                     clean_cfg = {
                         k: v
                         for k, v in getattr(
@@ -577,6 +593,8 @@ class Trainer(AbstractTrainer):
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
 
+        if not diverged:
+            drop_latest()
         best_epoch = max(1, self.best_epoch)
         if monitor:
             monitor.finish_job(

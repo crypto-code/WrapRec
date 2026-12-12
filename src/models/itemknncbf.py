@@ -67,17 +67,6 @@ class ItemKNNCBF(GeneralRecommender):
         else:
             self.scores_matrix = torch.zeros((self.n_users, self.n_items))
 
-    def build_item_sim_matrix(self, features):
-        i_norm = torch.norm(features, p=2, dim=-1, keepdim=True)
-        ij_norm = i_norm * i_norm.T + self.shrink
-        ij = torch.mm(features, features.T)
-        sim = ij.div(ij_norm)
-
-        # top-k
-        knn_val, knn_ind = torch.topk(sim, self.knn_k, dim=-1)
-        weighted_adjacency_matrix = (torch.zeros_like(sim)).scatter_(-1, knn_ind, knn_val)
-        return weighted_adjacency_matrix
-
     def build_item_sim_matrix_with_blocks(self, features, block_size=1000):
         from tqdm import tqdm
         """

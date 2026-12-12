@@ -1,36 +1,42 @@
 # coding: utf-8
 """
-SAPF: SphereAlign Prior Fusion as a trainable wrapper around any recommender.
+Freq-SAPF: CRAFT's frequency-conditioned prior fusion, a trainable wrapper around any recommender.
 
 `PriorFusionNetwork(base, prior)` turns any `GeneralRecommender` (unmodified) into one network
 that scores
 
-    S(u, .) = z_u(s_base(u, .)) + alpha * z_u(p(u, .)),        p(u, .) = R_u W,   alpha = softplus(a)
+    S(u, i) = z_u(s_base(u, i)) + alpha_i * z_u(p(u, i)),      p(u, .) = R_u W,
+    alpha_i = softplus(b + omega * phi_i),                      phi_i = clip(log 30 - log max(f_i, 1), -c, c)
 
 * z_u standardises a user's scores over all items, so the fusion does not depend on the base
-  model's score scale.
+  model's score scale. f_i is the train degree of item i: phi_i > 0 for tail items (f_i < 30), < 0 for
+  head items, so omega > 0 lets the prior count for more where the content-poor collaborative signal is
+  thin. b and omega are the only fusion parameters; omega starts at 0 (a single learned alpha, the
+  'sapf' gate) and b at softplus^-1(0.5) = ln(e^0.5 - 1) = -0.4328.
+  `fusion_gate` selects the gate: 'freq' (b and omega trained, default), 'sapf' (omega frozen at 0: a
+  single learned alpha) or 'fixed' (alpha = fusion_alpha, nothing trained).
 * W is a frozen *temporal collective EASE* item-item map fitted once on the train split
   (`build_prior`):
 
-      A = R^T R + eta K_tau + mu F F^T + gamma I,   P = A^-1,   W_ij = -P_ij / P_jj,   W_jj = 0
+      A = R^T R + eta K_tau + lambda_F F F^T + gamma I,   P = A^-1,   W_ij = -P_ij / P_jj,   W_jj = 0
 
   - K_tau = sum_u X_u^T K_u X_u, (K_u)_jk = exp(-|t_j - t_k| / tau): items a user bought close in time
-    (common/spectral_aligner.temporal_gram). It is PSD with diag(K_tau) = diag(R^T R) and K_inf = R^T R,
+    (common/ocbasa_aligner.temporal_gram). It is PSD with diag(K_tau) = diag(R^T R) and K_inf = R^T R,
     so A is the EASE Gram of the train rows stacked with sqrt(eta) K_u^(1/2) X_u "soft basket" rows.
   - F = [sqrt(w) c(text_aligned) || sqrt(1 - w) c(image_aligned)], c = centre then unit rows: the
-    spherical aligned-content kernel built from the aligned features (spectral_aligner.BASA.aligned),
-    the only content input of the aligned pipeline.
+    spherical aligned-content kernel built from the OC-BASA features (ocbasa_aligner.OCBASA.aligned),
+    the only content input of the CRAFT pipeline.
     A model reads its features through learned maps, which are invariant to any invertible transform of
     the features; the side kernel F F^T enters A un-learned, which is where the alignment's geometry acts.
-  - mu = m * dbar * (1 + eta), gamma = c * dbar * (1 + eta) with dbar the mean item degree, so tau -> inf
-    gives back collective EASE exactly.
-  The recipe (tau, eta, w, beta_image, m, c) is chosen per dataset by `probe_prior` on held-out train
-  items (validation and test are never read).
+  - lambda_F = m * dbar * (1 + eta), gamma = c * dbar * (1 + eta) with dbar the mean item degree, so
+    tau -> inf gives back collective EASE exactly.
+  The recipe (tau, eta, w, beta_text, beta_image, cluster_k, m, c) is chosen per dataset by `probe_prior`
+  on held-out train items (validation and test are never read).
 * Training: the loss is the base model's own loss plus a fused BPR loss on S, in the same step:
   -log sigmoid(S(u, i+) - S(u, i-)) on the batch triples (sampled negatives when the loader has none,
   e.g. BM3). The base learns only from its own loss on the aligned features; the base scores enter the
-  fused loss detached, so it trains only alpha (back-propagating it into the base would let the base
-  memorise the train split).
+  fused loss detached, so it trains only b and omega (back-propagating it into the base would let the
+  base memorise the train split).
   A train positive (u, i) was part of W's fit, so its prior score is replaced by the score W would
   give if y_ui had been 0 (the "label flip", `flip_scores`): removing (u, i) changes A by the rank-2
   term -(e_i a^T + a e_i^T) + (1 + eta) e_i e_i^T with a = x_u + eta k_ui, and Woodbury gives p'_ui
@@ -61,8 +67,8 @@ import torch.nn as nn
 import torch.nn.functional as Fnn
 
 from common.abstract_recommender import AbstractRecommender
-from common.spectral_aligner import (
-    BASA,
+from common.ocbasa_aligner import (
+    OCBASA,
     PROBE,
     ENERGY,
     CONTENT_FLOOR,
@@ -82,13 +88,14 @@ from common.spectral_aligner import (
 )
 
 GIB = 1024**3
-SIDECAR = "aligned_features.json"  # written by eval_fusion (main.py --align); holds the chosen recipe
+SIDECAR = "craft_features.json"  # written by eval_fusion (main.py --align); holds the chosen recipe
 DEFAULT_RECIPE = {
     "tau": 30.0,
     "eta": 1.0,
     "w_text": 0.8,
     "beta_text": 1.0,
     "beta_image": 0.0,
+    "cluster_k": 1,
     "m": 1.0,
     "c": 200.0,
 }
@@ -104,14 +111,22 @@ PRIOR_PROBE = {
     "passes": 2,
     "large_items": 40000,
 }  # large catalogs: 1 fold, 1 pass
-FUSION_DEFAULTS = {"fusion_alpha": 0.5, "fusion_lr": 0.01}
+FUSION_DEFAULTS = {
+    "fusion_alpha": 0.5,  # alpha at phi = 0 (and the constant alpha of the 'fixed' gate)
+    "fusion_omega": 0.0,  # initial omega of the 'freq' gate (the other gates keep omega = 0)
+    "fusion_lr": 0.01,
+    "fusion_gate": "freq",
+    "fusion_cphi": math.log(30.0),  # phi clip; phi = 0 at an item degree of FREQ_REF
+}
+FREQ_REF = 30.0
+GATES = ("freq", "sapf", "fixed")
 
 Prior = namedtuple("Prior", "W dP R days info path")
 
 
 def recipe_name(recipe):
     r = {**DEFAULT_RECIPE, **(recipe or {})}
-    return f"tease_tau{r['tau']:g}_eta{r['eta']:g}_m{r['m']:g}_c{r['c']:g}"
+    return f"tease_tau{r['tau']:g}_eta{r['eta']:g}_m{r['m']:g}_c{r['c']:g}_k{int(r['cluster_k'])}"
 
 
 def chosen_recipe(data_dir, dataset):
@@ -144,19 +159,21 @@ def combine_side(text, image, w):
     return torch.cat(parts, dim=1).numpy()
 
 
-def side_features(basa, recipe, M=None):
-    """Side information of the prior: the aligned features of the recipe, fitted on the PPMI M (default:
-    the full train split), or None when m = 0."""
+def side_features(basa, recipe, M=None, M_full=None):
+    """Side information of the prior: the OC-BASA features of the recipe, fitted on the behaviour target
+    M (default: the train target with the recipe's `cluster_k` clusters), or None when m = 0."""
     r = {**DEFAULT_RECIPE, **recipe}
     if r["m"] <= 0:
         return None
+    if M is None:
+        basa.set_clusters(r["cluster_k"])
     text = (
-        centre_unit(basa.aligned("text", r["beta_text"], M))
+        centre_unit(basa.aligned("text", r["beta_text"], M, M_full=M_full))
         if r["w_text"] > 0
         else None
     )
     image = (
-        centre_unit(basa.aligned("image", r["beta_image"], M))
+        centre_unit(basa.aligned("image", r["beta_image"], M, M_full=M_full))
         if r["w_text"] < 1
         else None
     )
@@ -185,7 +202,7 @@ def _symmetrize_from_upper(A, block=4096):
         D[iu[1], iu[0]] = D[iu]
 
 
-def _ease_torch(Gs, K, eta, F, mu, gamma, dev, dtype):
+def _ease_torch(Gs, K, eta, F, lam_f, gamma, dev, dtype):
     """Dense solve on an accelerator: (W, diag(P)) as tensors on `dev`."""
     n = Gs.shape[0]
     tdt = torch.float64 if dtype == np.float64 else torch.float32
@@ -203,9 +220,9 @@ def _ease_torch(Gs, K, eta, F, mu, gamma, dev, dtype):
                 accumulate=True,
             )
             del C, idx
-    if F is not None and mu > 0:
+    if F is not None and lam_f > 0:
         Ft = torch.as_tensor(np.asarray(F), dtype=tdt, device=dev)
-        A.addmm_(Ft, Ft.T, alpha=mu)
+        A.addmm_(Ft, Ft.T, alpha=lam_f)
         del Ft
     A.diagonal().add_(gamma)
     L = torch.linalg.cholesky(A)
@@ -220,7 +237,7 @@ def _ease_torch(Gs, K, eta, F, mu, gamma, dev, dtype):
     return P.float(), dP.double()
 
 
-def _ease_lapack(Gs, K, eta, F, mu, gamma, dtype):
+def _ease_lapack(Gs, K, eta, F, lam_f, gamma, dtype):
     """Dense solve on the CPU, in place (one n x n array): (W float32 numpy, diag(P) float64 numpy)."""
     from scipy.linalg import lapack, blas
 
@@ -233,9 +250,9 @@ def _ease_lapack(Gs, K, eta, F, mu, gamma, dtype):
             del C
     (syrk,) = blas.get_blas_funcs(("syrk",), (A,))
     potrf, potri = lapack.get_lapack_funcs(("potrf", "potri"), (A,))
-    if F is not None and mu > 0:
+    if F is not None and lam_f > 0:
         A = syrk(
-            mu,
+            lam_f,
             np.asfortranarray(np.asarray(F, dtype=dtype)),
             beta=1.0,
             c=A,
@@ -287,7 +304,7 @@ def collective_ease(
     Gs = (R.T @ R).tocsr()
     dbar = float(R.nnz / n)  # mean item degree = mean diag(R^T R)
     s = 1.0 + float(eta)
-    mu, gamma = float(m) * dbar * s, float(c) * dbar * s
+    lam_f, gamma = float(m) * dbar * s, float(c) * dbar * s
     if F is not None and np.asarray(F).shape[0] != n:
         raise ValueError(
             f"side information has {np.asarray(F).shape[0]} rows, expected {n}"
@@ -302,7 +319,7 @@ def collective_ease(
         )  # A and its factor (then the factor and P) are alive at once
     if dev.type != "cpu":
         try:
-            out = _ease_torch(Gs, K, float(eta), F, mu, gamma, dev, dtype)
+            out = _ease_torch(Gs, K, float(eta), F, lam_f, gamma, dev, dtype)
         except (RuntimeError, MemoryError) as e:
             if not is_oom(e):
                 raise
@@ -310,7 +327,7 @@ def collective_ease(
             release_device(dev)
             dev = torch.device("cpu")
     if out is None:
-        W, dP = _ease_lapack(Gs, K, float(eta), F, mu, gamma, dtype)
+        W, dP = _ease_lapack(Gs, K, float(eta), F, lam_f, gamma, dtype)
         W = torch.from_numpy(W) if as_tensor else W
     else:
         W, dP = out
@@ -320,7 +337,7 @@ def collective_ease(
     info = {
         "n_items": int(n),
         "dbar": dbar,
-        "mu": mu,
+        "lambda_f": lam_f,
         "gamma": gamma,
         "m": float(m),
         "c": float(c),
@@ -398,8 +415,10 @@ def probe_prior(basa, beta_text, step=None, advance=None, device=None):
     solve there needs 2n2 floats on the device, else it runs on the CPU). Ablations of the chosen recipe
     are scored on the same users: EASE (no K, no F, c = PROBE['ease_c']), no temporal term, no side
     information, and the preprocessed raw content
-    as side information (same weights). Returns {'users', 'folds', 'recipe', 'trace',
-    'arms': {arm: [recall, gap of the chosen recipe over it, SE]}} (arm 'aligned' is the chosen recipe).
+    as side information (same weights). The behaviour clusters (`basa.k`, chosen beforehand by
+    `OCBASA.probe_clusters`) are part of the recipe and are re-estimated on each fold's fit part.
+    Returns {'users', 'folds', 'recipe', 'trace', 'arms': {arm: [recall, gap of the chosen recipe over
+    it, SE]}} (arm 'aligned' is the chosen recipe).
     """
     step = step or (lambda *_a, **_k: None)
     advance = advance or (lambda *_a, **_k: None)
@@ -432,13 +451,16 @@ def probe_prior(basa, beta_text, step=None, advance=None, device=None):
             }
         )
 
+    for fd in folds:
+        fd["Mt"] = basa.target(fd["M"])  # behaviour target of the fold (clusters of its own fit part)
+
     def part(fd, modality, beta):
         key = (modality, beta)  # beta None: the preprocessed raw content x_hat
         if key not in fd["parts"]:
             fd["parts"][key] = centre_unit(
                 basa.xhat(modality)
                 if beta is None
-                else basa.aligned(modality, beta, fd["M"])
+                else basa.aligned(modality, beta, fd["Mt"], M_full=fd["M"])
             )
         return fd["parts"][key]
 
@@ -506,7 +528,7 @@ def probe_prior(basa, beta_text, step=None, advance=None, device=None):
                 trace.append([dict(r), float(acc.mean())])
         return cache[key]
 
-    r = {**DEFAULT_RECIPE, "beta_text": float(beta_text)}
+    r = {**DEFAULT_RECIPE, "beta_text": float(beta_text), "cluster_k": int(basa.k)}
     best = float(score(r).mean())
     for _ in range(passes):
         changed = False
@@ -555,8 +577,12 @@ def probe_prior(basa, beta_text, step=None, advance=None, device=None):
 
 
 # ---------------------------------------------------------------------------
-# Prior cache: data/<dataset>/sapf_W_<recipe>_<hash>.npy (+ .json, _diagP.npy, _users.npz)
+# Prior cache: data/<dataset>/craft_W_<recipe>_<hash>.npy (+ .json, _diagP.npy, _users.npz)
 # ---------------------------------------------------------------------------
+# Bump when the prior/aligner maths changes: it is part of the cache key, so stale W files are never reused.
+PRIOR_CODE_VERSION = 1
+
+
 def prior_cache_path(data_dir, dataset, recipe=None):
     """Cache file of a prior; the key covers the recipe, the aligner settings and the size/mtime of the
     .inter and raw feature files (the aligned side features are a function of them)."""
@@ -568,11 +594,11 @@ def prior_cache_path(data_dir, dataset, recipe=None):
         os.path.join(root, "image_feat.npy"),
     ]
     key = json.dumps(
-        {"recipe": {k: r[k] for k in sorted(r)}, "aligner": [ENERGY, CONTENT_FLOOR]},
+        {"recipe": {k: r[k] for k in sorted(r)}, "aligner": ["ocbasa", ENERGY, CONTENT_FLOOR, PRIOR_CODE_VERSION]},
         sort_keys=True,
     )
     h = hashlib.md5((key + file_fingerprint(*files)).encode()).hexdigest()[:10]
-    return os.path.join(root, f"sapf_W_{recipe_name(r)}_{h}.npy")
+    return os.path.join(root, f"craft_W_{recipe_name(r)}_{h}.npy")
 
 
 def companion(path, kind):
@@ -630,10 +656,11 @@ def build_prior(
     F = None
     if r["m"] > 0:
         step(
-            "Aligned side features",
-            f"text β={r['beta_text']:g}, image β={r['beta_image']:g}, w={r['w_text']:g}",
+            "OC-BASA side features",
+            f"text β={r['beta_text']:g}, image β={r['beta_image']:g}, K={int(r['cluster_k'])}, w={r['w_text']:g}",
         )
-        F = side_features(basa or BASA(data_dir, dataset), r)
+        basa = basa or OCBASA(data_dir, dataset, cluster_k=r["cluster_k"])
+        F = side_features(basa, r)
     K = None
     if r["eta"] > 0:
         step("Temporal Gram", f"tau = {r['tau']:g} days")
@@ -749,7 +776,7 @@ class PriorScorer:
         nu = self.R.shape[0]
         mean, std = np.zeros(nu, dtype=np.float64), np.zeros(nu, dtype=np.float64)
         for b, s in enumerate(range(0, nu, batch)):
-            P = self.rows(torch.arange(s, min(nu, s + batch))).double()
+            P = self.rows(torch.arange(s, min(nu, s + batch))).cpu().double()
             mean[s : s + len(P)] = P.mean(1).cpu().numpy()
             std[s : s + len(P)] = P.std(1).cpu().numpy()
             if on_batch is not None:
@@ -820,11 +847,34 @@ def _inv_softplus(y):
     return float(y + math.log(-math.expm1(-y)))
 
 
-class PriorFusionNetwork(AbstractRecommender):
-    """Trainable fusion of an unmodified recommender `base` with a frozen prior (see module docstring).
+def item_phi(degrees, c_phi=None):
+    """phi_i = clip(log FREQ_REF - log max(f_i, 1), -c, c) for train item degrees f (numpy float64)."""
+    c = FUSION_DEFAULTS["fusion_cphi"] if c_phi is None else float(c_phi)
+    return np.clip(math.log(FREQ_REF) - np.log(np.maximum(np.asarray(degrees, dtype=np.float64), 1.0)), -c, c)
 
-    The state_dict holds `base.*` plus the fusion parameters (`fusion_*`); the prior is rebuilt
-    from its cache, never stored in checkpoints."""
+
+def item_degrees(data_dir, dataset):
+    """Train degree f_i of every item (numpy int64)."""
+    df, _, n_items = load_split(data_dir, dataset)
+    return np.bincount(train_events(df, n_items)[1], minlength=n_items)
+
+
+def gate_alpha_groups(b, omega, degrees, c_phi=None):
+    """{'alpha_tail', 'alpha_head'}: mean alpha_i = softplus(b + omega phi_i) over tail (f < FREQ_REF) and
+    head (f >= FREQ_REF) items; None for an empty group."""
+    phi = item_phi(degrees, c_phi)
+    a = np.log1p(np.exp(float(b) + float(omega) * phi))
+    tail = np.asarray(degrees) < FREQ_REF
+    return {"alpha_tail": float(a[tail].mean()) if tail.any() else None,
+            "alpha_head": float(a[~tail].mean()) if (~tail).any() else None}
+
+
+class PriorFusionNetwork(AbstractRecommender):
+    """Trainable Freq-SAPF fusion of an unmodified recommender `base` with a frozen prior (see module
+    docstring).
+
+    The state_dict holds `base.*` plus the gate parameters `fusion_alpha` (b) and `fusion_omega` (omega); the
+    prior is rebuilt from its cache, never stored in checkpoints."""
 
     def __init__(self, base, scorer, stats, config):
         super().__init__()
@@ -839,9 +889,32 @@ class PriorFusionNetwork(AbstractRecommender):
             int(config["fusion_users"]) if config["fusion_users"] else None
         )
         self.n_users, self.n_items = base.n_users, base.n_items
-        self.fusion_alpha = nn.Parameter(torch.tensor(_inv_softplus(float(alpha))))
+        gate = config["fusion_gate"] or FUSION_DEFAULTS["fusion_gate"]
+        if gate not in GATES:
+            raise ValueError(f"fusion_gate must be one of {GATES}, got {gate!r}")
+        self.gate_mode = gate
+        c_phi = float(
+            config["fusion_cphi"]
+            if config["fusion_cphi"] is not None
+            else FUSION_DEFAULTS["fusion_cphi"]
+        )
+        # alpha_i = softplus(b + omega * phi_i); b = fusion_alpha, omega = fusion_omega (starts at 0)
+        self.fusion_alpha = nn.Parameter(
+            torch.tensor(_inv_softplus(float(alpha))), requires_grad=gate != "fixed"
+        )
+        omega0 = config["fusion_omega"]
+        omega0 = float(FUSION_DEFAULTS["fusion_omega"] if omega0 is None else omega0)
+        self.fusion_omega = nn.Parameter(
+            torch.full((), omega0 if gate == "freq" else 0.0), requires_grad=gate == "freq"
+        )
         dev = base.device if hasattr(base, "device") else torch.device("cpu")
         R = scorer.R
+        phi = item_phi(np.bincount(R.indices, minlength=self.n_items), c_phi)
+        self.register_buffer(
+            "item_phi",
+            torch.as_tensor(phi, dtype=torch.float32, device=dev),
+            persistent=False,
+        )
         if len(stats["flip"]) != R.nnz:
             raise ValueError(
                 f"{len(stats['flip'])} flipped scores for {R.nnz} train interactions"
@@ -886,8 +959,18 @@ class PriorFusionNetwork(AbstractRecommender):
         return self.base.post_epoch_processing()
 
     @property
+    def learns_gate(self):
+        return self.gate_mode != "fixed"
+
+    @property
     def alpha(self):
+        """alpha at phi = 0 (an item with FREQ_REF train interactions); the single alpha when omega = 0."""
         return Fnn.softplus(self.fusion_alpha)
+
+    def alpha_items(self, device=None):
+        """alpha_i of every item (n_items,): softplus(b + omega * phi_i)."""
+        a = Fnn.softplus(self.fusion_alpha + self.fusion_omega * self.item_phi)
+        return a if device is None else a.to(device)
 
     # -- prior pieces -------------------------------------------------------------------------------
     def _train_index(self, users, items):
@@ -921,15 +1004,21 @@ class PriorFusionNetwork(AbstractRecommender):
         """Base full-sort scores of `users`, detached; the base model's attributes (caches, flags) are
         restored afterwards so its own training is unaffected."""
         snap = _snapshot(self.base)
+        modes = [(m, m.training) for m in self.base.modules()]
+        self.base.eval()  # no dropout noise, no BatchNorm statistics updates: the scores the fusion is used on
         try:
             with torch.no_grad():
                 return self.base.full_sort_predict([users])
         finally:
+            for m, was_training in modes:
+                m.training = was_training
             _restore(snap)
 
     # -- training ---------------------------------------------------------------------------------
     def calculate_loss(self, interaction):
         out = self.base.calculate_loss(interaction)
+        if not self.learns_gate:  # 'fixed' gate: nothing to fit
+            return out
         parts = tuple(out) if isinstance(out, (tuple, list)) else (out,)
         return (*parts, self.fusion_loss(interaction))
 
@@ -957,8 +1046,8 @@ class PriorFusionNetwork(AbstractRecommender):
         zb = zscore(self._base_rows(uu))
         dev = zb.device
         users, pos, inv = users.to(dev), pos.to(dev), inv.to(dev)
-        a = self.alpha.to(dev)
-        s_pos = zb[inv, pos] + a * self._prior_z(users, pos, flip=True).to(dev)
+        a = self.alpha_items(dev)
+        s_pos = zb[inv, pos] + a[pos] * self._prior_z(users, pos, flip=True).to(dev)
         if neg is None:  # loaders without negatives (e.g. BM3): sample them
             neg = torch.randint(0, self.n_items, users.shape, device=dev)
             ok = ~self._is_train(users, neg)
@@ -970,7 +1059,7 @@ class PriorFusionNetwork(AbstractRecommender):
                 s_pos[ok],
             )
         neg = neg.to(dev)
-        s_neg = zb[inv, neg] + a * self._prior_z(users, neg).to(dev)
+        s_neg = zb[inv, neg] + a[neg] * self._prior_z(users, neg).to(dev)
         return Fnn.softplus(s_neg - s_pos).mean()
 
     # -- inference --------------------------------------------------------------------------------
@@ -978,7 +1067,7 @@ class PriorFusionNetwork(AbstractRecommender):
         users = interaction[0]
         s = self.base.full_sort_predict(interaction)
         zp = self._prior_rows_z(users).to(s.device)
-        return zscore(s) + self.alpha.to(s.device) * zp
+        return zscore(s) + self.alpha_items(s.device)[None, :] * zp
 
 
 def wrap_with_prior(model, config, train_data, on_step=None):
@@ -987,8 +1076,8 @@ def wrap_with_prior(model, config, train_data, on_step=None):
 
     The prior's train matrix must equal the loader's train split. The recipe is written back to
     `config['prior_recipe']`, so a checkpoint (which stores its config) is reloaded with its own prior.
-    Sets `req_training` so models without trainable parameters of their own (ItemKNNCBF) still learn
-    the fusion weights."""
+    Unless `fusion_gate` is 'fixed', sets `req_training` so models without trainable parameters of their
+    own (ItemKNNCBF) still learn the gate."""
     data_dir, ds = config["data_path"].rstrip(os.sep), config["dataset"]
     recipe = {
         **DEFAULT_RECIPE,
@@ -1004,12 +1093,14 @@ def wrap_with_prior(model, config, train_data, on_step=None):
         )
     scorer = PriorScorer(prior.W, prior.R, config["prior_device"] or config["device"])
     stats = user_stats(prior, scorer)
-    config["req_training"] = True
+    if (config["fusion_gate"] or FUSION_DEFAULTS["fusion_gate"]) != "fixed":
+        config["req_training"] = True
     net = PriorFusionNetwork(model, scorer, stats, config)
     net.prior_info = {
         "name": prior.info.get("name", recipe_name(recipe)),
         "w_device": str(scorer.device),
         "w_dtype": str(scorer.W.dtype).replace("torch.", ""),
+        "gate": net.gate_mode,
     }
     return net
 
@@ -1022,7 +1113,7 @@ TOPKS = (10, 20, 50)
 
 def metrics_from_hits(hits, pos_len):
     """hits: (B, K) bool, ranked; pos_len: (B,). Returns {metric: (B,) float64 tensor}."""
-    hits = hits.double()
+    hits = hits.cpu().double()      # MPS has no float64: the (B, K) metric arithmetic runs on the CPU
     K = hits.shape[1]
     cum = hits.cumsum(1)
     disc = 1.0 / torch.log2(
@@ -1053,7 +1144,7 @@ def masked_topk(S, mask_rows, mask_cols, k=max(TOPKS), inplace=False):
 def evaluate_prior(scorer, df, label=1, batch=4096, on_batch=None):
     """Mean full-sort metrics of the prior alone on one split of `df` (label 1 = validation; the
     alignment step never reads test), train items masked as trainer.evaluate does."""
-    from common.spectral_aligner import interaction_matrix
+    from common.ocbasa_aligner import interaction_matrix
 
     R = scorer.R
     E = interaction_matrix(df, R.shape[0], R.shape[1], label)

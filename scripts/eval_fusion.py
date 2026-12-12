@@ -5,22 +5,28 @@ Alignment driver, called by `main.py --align` (run_alignment.sh); no CLI of its 
 
 For every dataset, from the train split only (validation and test are never read for a choice):
 
-  1. BASA alignment of each modality (src/common/spectral_aligner.py): the Gram-blended features
-     Z_beta in the content subspace, with (beta_text, beta_image) chosen by the train-internal
+  1. OC-BASA alignment of each modality (src/common/ocbasa_aligner.py): content-anchored features in the
+     content subspace with per-direction blend weights beta_k = beta (1 - S_k^2 / S_1^2) (the leading
+     content direction is kept exactly), with (beta_text, beta_image) chosen by the train-internal
      complementarity probe (3 folds of 10% held-out train items; z(EASE) + lambda-weighted item-kNN of
      each modality; Recall@20; one-standard-error rule toward the content). The probe also scores the
      raw features, so the report shows whether the alignment beats raw.
-  2. Export `data/<ds>/{text,image}_feat_aligned.npy` (moment-matched to the raw features: raw width,
-     raw mean row, raw centred norm; refitted on the full train split with the chosen beta).
-  3. The frozen prior of the fusion wrapper (common/prior_fusion.py): temporal collective EASE on the
-     train interactions, the time kernel of each user's purchases and the aligned features. Its recipe
-     (tau, eta, text/image weight, image beta, side weight m, ridge c) is chosen by a second train-internal
-     probe (`probe_prior`) that also scores the ablations (EASE, no temporal term, no side information,
-     raw content as side information). Then W, diag(P), the per-user statistics with the label-flipped
-     train scores, and the prior alone scored on validation as a sanity check.
+  2. Behaviour clusters: the eigengap of the train PPMI proposes K_eig; a second probe scores
+     K in {1, K_eig/2, K_eig, 2 K_eig} at the chosen betas (clusters re-estimated on every fold) and the
+     smallest K within one standard error of the best is learned (K = 1: global OC-BASA). The behaviour
+     target of the alignment is then the within-cluster block of the PPMI.
+  3. Export `data/<ds>/{text,image}_feat_ocbasa.npy` (moment-matched to the raw features: raw width,
+     raw mean row, raw centred norm; refitted on the full train split with the chosen beta and K), and with
+     `--bapca` the BaPCA features `*_feat_bapca.npy` (ablation arm bapca_only).
+  4. The frozen prior of the fusion wrapper (common/prior_fusion.py): temporal collective EASE on the
+     train interactions, the time kernel of each user's purchases and the OC-BASA features. Its recipe
+     (tau, eta, text/image weight, image beta, K, side weight m, ridge c) is chosen by a third
+     train-internal probe (`probe_prior`) that also scores the ablations (EASE, no temporal term, no side
+     information, raw content as side information). Then W, diag(P), the per-user statistics with the
+     label-flipped train scores, and the prior alone scored on validation as a sanity check.
 
-`data/<ds>/aligned_features.json` records the betas, both probes, the prior recipe, the input
-fingerprint and the alignment hash (features + recipe) that aligned checkpoints record. A dataset whose
+`data/<ds>/craft_features.json` records the betas, K, the probes, the prior recipe, the input
+fingerprint and the alignment hash (features + recipe) that CRAFT checkpoints record. A dataset whose
 export and prior are current is skipped unless `--force`. Writes reports/alignment_report.md.
 """
 
@@ -39,12 +45,14 @@ for p in (os.path.join(CUR_DIR, "src"), CUR_DIR, SCRIPT_DIR):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from common.spectral_aligner import (
-    BASA,
+from common.ocbasa_aligner import (
+    OCBASA,
     BETA_GRID,
     ENERGY,
     CONTENT_FLOOR,
+    CLUSTER,
     PROBE,
+    beta_profile,
     energy_rank,  # noqa: E402
     file_fingerprint,
     release_device,
@@ -80,11 +88,14 @@ REPORTS = os.path.join(CUR_DIR, "reports")
 ALIGN_REPORT_MD = os.path.join(REPORTS, "alignment_report.md")
 MODALITIES = ("text", "image")
 RAW_FILES = {"text": "text_feat.npy", "image": "image_feat.npy"}
-ALIGNED_FILES = {"text": "text_feat_aligned.npy", "image": "image_feat_aligned.npy"}
+OCBASA_FILES = {"text": "text_feat_ocbasa.npy", "image": "image_feat_ocbasa.npy"}
+BAPCA_FILES = {"text": "text_feat_bapca.npy", "image": "image_feat_bapca.npy"}
 ALIGNER = {
+    "method": "ocbasa",
     "beta_grid": list(BETA_GRID),
     "energy": ENERGY,
     "content_floor": CONTENT_FLOOR,
+    "cluster": CLUSTER,
     "probe": PROBE,
 }
 
@@ -121,7 +132,7 @@ def read_sidecar(ds, data_dir=DATA_DIR):
 
 
 def current_export(ds, data_dir=DATA_DIR):
-    """Sidecar of `ds` if its exported aligned features are current (same inputs and aligner), else None."""
+    """Sidecar of `ds` if its exported OC-BASA features are current (same inputs and aligner), else None."""
     info = read_sidecar(ds, data_dir)
     if (
         info is None
@@ -131,11 +142,21 @@ def current_export(ds, data_dir=DATA_DIR):
         return None
     root = os.path.join(data_dir, ds)
     for m in MODALITIES:
-        p = os.path.join(root, ALIGNED_FILES[m])
+        p = os.path.join(root, OCBASA_FILES[m])
         if not os.path.exists(p) or os.path.getsize(p) != info["files"][m]["bytes"]:
             return None
     return info
 
+
+def bapca_ready(ds, info, data_dir=DATA_DIR):
+    """True if the BaPCA features recorded in the sidecar `info` exist on disk with their recorded size."""
+    files = (info.get("bapca") or {}).get("files") or {}
+    return all(
+        m in files
+        and os.path.exists(os.path.join(data_dir, ds, BAPCA_FILES[m]))
+        and os.path.getsize(os.path.join(data_dir, ds, BAPCA_FILES[m])) == files[m]["bytes"]
+        for m in MODALITIES
+    )
 
 def prior_ready(ds, recipe, data_dir=DATA_DIR):
     """Info of the cached prior of `recipe` if it is complete (W, diag(P), user statistics, validation)."""
@@ -156,7 +177,7 @@ def prior_ready(ds, recipe, data_dir=DATA_DIR):
 
 
 def current_alignment(ds, data_dir=DATA_DIR):
-    """Sidecar of `ds` if the aligned features and the prior of its recipe are both current, else None."""
+    """Sidecar of `ds` if the OC-BASA features and the prior of its recipe are both current, else None."""
     info = current_export(ds, data_dir)
     if (
         info is None
@@ -175,7 +196,7 @@ def array_hash(*arrays):
 
 
 def alignment_hash(features_hash, recipe):
-    """Identity of the aligned pipeline's inputs: the exported features and the prior recipe."""
+    """Identity of the CRAFT pipeline's inputs: the exported features and the prior recipe."""
     return hashlib.md5(
         (features_hash + json.dumps(recipe, sort_keys=True)).encode()
     ).hexdigest()[:10]
@@ -184,7 +205,7 @@ def alignment_hash(features_hash, recipe):
 def prune_priors(ds, keep, data_dir=DATA_DIR):
     """Delete prior caches of `ds` other than `keep` (stale recipes or inputs); returns bytes freed."""
     freed = 0
-    for p in glob.glob(os.path.join(data_dir, ds, "sapf_W_*.npy")):
+    for p in glob.glob(os.path.join(data_dir, ds, "craft_W_*.npy")):
         if p == keep or p.endswith("_diagP.npy"):
             continue
         for q in (p, p + ".json", companion(p, "diag"), companion(p, "users")):
@@ -200,6 +221,7 @@ def prune_priors(ds, keep, data_dir=DATA_DIR):
 ALIGN_COLUMNS = [
     ("β text", "yellow"),
     ("β image", "yellow"),
+    ("K", "magenta"),
     ("Probe Hybrid", "white"),
     ("Prior Recipe", "cyan"),
     ("Prior Probe", "white"),
@@ -217,7 +239,10 @@ def _gain_cell(raw, new):
 
 
 def _recipe_cell(r):
-    return f"τ{r['tau']:g} η{r['eta']:g} w{r['w_text']:g} βi{r['beta_image']:g} m{r['m']:g} c{r['c']:g}"
+    return (
+        f"τ{r['tau']:g} η{r['eta']:g} w{r['w_text']:g} βi{r['beta_image']:g} K{int(r.get('cluster_k', 1))} "
+        f"m{r['m']:g} c{r['c']:g}"
+    )
 
 
 def _align_row(side):
@@ -226,6 +251,7 @@ def _align_row(side):
     return [
         f"{b['text']:g}",
         f"{b['image']:g}",
+        f"{side['clusters']['k']}",
         _gain_cell(p["raw"], p["grid"][p["chosen"]][0]),
         _recipe_cell(pr["recipe"]),
         _gain_cell(arms["ease"][0], arms["aligned"][0]),
@@ -234,32 +260,65 @@ def _align_row(side):
     ]
 
 
-def export_features(mon, ds, basa):
-    """Step 1-2: complementarity probe, then the aligned features; returns the sidecar (without prior)."""
-    probe = basa.probe(MODALITIES, step=mon.step, advance=mon.advance)
-    beta = probe["beta"]
-    mon.step(
-        "Export aligned features", ", ".join(f"{m} β={beta[m]:g}" for m in MODALITIES)
-    )
-    root = os.path.join(DATA_DIR, ds)
-    Z = {m: basa.aligned(m, beta[m]).numpy().astype(np.float32) for m in MODALITIES}
+def _save_features(root, names, Z):
+    """Write one feature file per modality atomically; returns the sidecar file records."""
     files = {}
     for m in MODALITIES:
-        path = os.path.join(root, ALIGNED_FILES[m])
+        path = os.path.join(root, names[m])
         np.save(path + ".tmp.npy", Z[m])
         os.replace(path + ".tmp.npy", path)
         files[m] = {
-            "name": ALIGNED_FILES[m],
+            "name": names[m],
             "shape": list(Z[m].shape),
             "bytes": os.path.getsize(path),
-            "imputed_rows": int(basa.invalid[m].sum()),
-            "rank": energy_rank(basa.svd(m)[1]),
-            "content_rank": int(len(basa.svd(m)[1])),
         }
+    return files
+
+
+def beta_profiles(basa, beta):
+    """Per-direction OC-BASA weights beta_k of every modality over its retained directions, sampled at
+    indices 0, 1, 2, 4, 8, ... and the last one: {m: {'rank', 'index', 'value'}}."""
+    out = {}
+    for m in MODALITIES:
+        S = basa.svd(m)[1]
+        r = energy_rank(S)
+        prof = beta_profile(S[:r], beta[m]).cpu().numpy()
+        idx = sorted({0, 1, 2, r - 1} | {2**i for i in range(2, 20) if 2**i < r})
+        idx = [i for i in idx if i < r]
+        out[m] = {
+            "rank": int(r),
+            "index": idx,
+            "value": [round(float(prof[i]), 4) for i in idx],
+        }
+    return out
+
+
+def export_features(mon, ds, basa):
+    """Steps 1-3: complementarity probe, cluster-count probe, then the OC-BASA features; returns the
+    sidecar (without prior)."""
+    probe = basa.probe(MODALITIES, step=mon.step, advance=mon.advance)
+    beta = probe["beta"]
+    clusters = basa.probe_clusters(beta, MODALITIES, step=mon.step, advance=mon.advance)
+    mon.step(
+        "Export OC-BASA features",
+        ", ".join(f"{m} β={beta[m]:g}" for m in MODALITIES) + f", K={clusters['k']}",
+    )
+    basa.set_clusters(clusters["k"])
+    root = os.path.join(DATA_DIR, ds)
+    Z = {m: basa.aligned(m, beta[m]).numpy().astype(np.float32) for m in MODALITIES}
+    files = _save_features(root, OCBASA_FILES, Z)
+    for m in MODALITIES:
+        files[m].update(
+            imputed_rows=int(basa.invalid[m].sum()),
+            rank=energy_rank(basa.svd(m)[1]),
+            content_rank=int(len(basa.svd(m)[1])),
+        )
     side = {
         "dataset": ds,
         "beta": beta,
         "probe": probe,
+        "clusters": clusters,
+        "beta_profile": beta_profiles(basa, beta),
         "files": files,
         "aligner": ALIGNER,
         "source": source_key(ds),
@@ -272,18 +331,36 @@ def export_features(mon, ds, basa):
     return side
 
 
-def align_dataset(mon, ds, force=False):
-    """Aligned features and prior of one dataset; returns the sidecar."""
+def export_bapca(mon, ds, basa, side):
+    """BaPCA features (ablation arm bapca_only): top eigendirections of the global behavioural target in the
+    content subspace, no content blend; recorded in the sidecar under 'bapca'."""
+    mon.step("Export BaPCA features", "ablation arm bapca_only")
+    Z = {
+        m: basa.aligned(m, 0.0, basa.M, method="bapca").numpy().astype(np.float32)
+        for m in MODALITIES
+    }
+    side["bapca"] = {"files": _save_features(os.path.join(DATA_DIR, ds), BAPCA_FILES, Z)}
+    write_json(sidecar_path(ds), side)
+
+
+def align_dataset(mon, ds, force=False, bapca=False):
+    """OC-BASA features and prior of one dataset; returns the sidecar."""
     side = None if force else current_export(ds)
-    mon.start_job(ds, "BASA + prior")
+    mon.start_job(ds, "OC-BASA + prior")
     mon.step("Load split + PPMI", "train only")
-    basa = BASA(DATA_DIR, ds)
+    basa = OCBASA(DATA_DIR, ds)
     if side is None:
         side = export_features(mon, ds, basa)
+    else:
+        basa.set_clusters(side["clusters"]["k"])
+    if bapca and not bapca_ready(ds, side):
+        export_bapca(mon, ds, basa, side)
     old = side.get("prior") or {}
     probe = (
         old.get("probe")
-        if not force and old.get("probe", {}).get("beta_text") == side["beta"]["text"]
+        if not force
+        and old.get("probe", {}).get("beta_text") == side["beta"]["text"]
+        and old.get("probe", {}).get("recipe", {}).get("cluster_k") == basa.k
         else None
     )
     if probe is None:
@@ -340,33 +417,34 @@ def align_dataset(mon, ds, force=False):
 
 
 def main_align(args):
+    bapca = bool(getattr(args, "bapca", False))
     mon = StageStudioMonitor(
-        [(d, "BASA + prior") for d in args.datasets],
+        [(d, "OC-BASA + prior") for d in args.datasets],
         feature_mode="train",
         show_model=False,
-        title="Alignment Studio (Blended BASA + Temporal Collective-EASE Prior)",
+        title="Alignment Studio (Cluster-Aware OC-BASA + Temporal Collective-EASE Prior)",
         columns=ALIGN_COLUMNS,
-        info=f'β grid: {", ".join(f"{b:g}" for b in BETA_GRID)} | Probes: held-out train items '
-        f'({PROBE["folds"]} folds aligner, {PRIOR_PROBE["folds"]} prior) | '
-        f"Prior: temporal collective EASE on the aligned features | Check: validation",
+        info=f'β grid: {", ".join(f"{b:g}" for b in BETA_GRID)} | K: eigengap, validated by probe | '
+        f'Probes: held-out train items ({PROBE["folds"]} folds aligner, {PRIOR_PROBE["folds"]} prior) | '
+        f"Prior: temporal collective EASE on the OC-BASA features | Check: validation",
     )
     for ds in args.datasets:
         side = None if args.force else current_alignment(ds)
-        if side is not None:
+        if side is not None and not (bapca and not bapca_ready(ds, side)):
             mon.skip_job(
                 ds,
-                "BASA + prior",
+                "OC-BASA + prior",
                 _align_row(side),
-                reason=f"aligned features and prior current (hash {side['hash']}); --force to redo",
+                reason=f"OC-BASA features and prior current (hash {side['hash']}); --force to redo",
             )
             continue
         try:
-            side = align_dataset(mon, ds, force=args.force)
+            side = align_dataset(mon, ds, force=args.force, bapca=bapca)
         except (MemoryError, RuntimeError, ValueError, np.linalg.LinAlgError) as e:
             mon.fail_job(e)
             continue
         mon.finish_job(_align_row(side), status="✓ ALIGNED")
-    mon.render_final_summary("🎉 Aligned Features and Priors Ready 🎉")
+    mon.render_final_summary("🎉 OC-BASA Features and Priors Ready 🎉")
     if write_alignment_report(mon.device_name):
         mon.report_written(os.path.relpath(ALIGN_REPORT_MD, CUR_DIR))
 
@@ -375,8 +453,9 @@ def main_align(args):
 # Report
 # ---------------------------------------------------------------------------
 def write_alignment_report(device_name=None, path=ALIGN_REPORT_MD):
-    """One table in the style of baseline_report.md: chosen β, hybrid probe and prior probe (raw vs aligned),
-    the chosen prior recipe and the prior alone on validation."""
+    """Tables in the style of baseline_report.md: chosen β and K, hybrid probe and prior probe (raw vs
+    OC-BASA), the chosen prior recipe and the prior alone on validation; then the per-direction β_k
+    profile of every modality."""
     sides = {d: current_alignment(d) for d in sorted(ALL_DATASETS)}
     sides = {
         d: s for d, s in sides.items() if s is not None
@@ -390,19 +469,21 @@ def write_alignment_report(device_name=None, path=ALIGN_REPORT_MD):
     )
     n_side = sum(s["prior"]["probe"]["arms"]["raw_side"][1] > 0 for s in sides.values())
     L = report_header(
-        "SphereAlign-MMRec Alignment Report (BASA spherical-direction features + prior)",
+        "CRAFT-MMRec Alignment Report (cluster-aware OC-BASA features + prior)",
         [
             ("Generated on", time.strftime("%Y-%m-%d %H:%M:%S")),
             ("Device", device_name or detect_device()),
-            ("Mode", "Aligned"),
+            ("Mode", "CRAFT"),
         ],
         f"Datasets: {n} | Probes: Recall@20 on held-out train items | "
-        f"Aligned beats raw: hybrid probe {n_win}/{n}, prior side {n_side}/{n}",
+        f"OC-BASA beats raw: hybrid probe {n_win}/{n}, prior side {n_side}/{n} | "
+        f"Clusters used (K > 1): {sum(s['clusters']['k'] > 1 for s in sides.values())}/{n}",
     )
     header = [
         [
             H("Dataset", 2),
             H("Chosen β", colspan=2),
+            H("Clusters", colspan=3),
             H("Hybrid Probe R@20", colspan=3, bg=GROUP_BG["recall"]),
             H("Prior Probe R@20", colspan=4, bg=GROUP_BG["recall"]),
             H("Prior Recipe", 2),
@@ -411,12 +492,15 @@ def write_alignment_report(device_name=None, path=ALIGN_REPORT_MD):
         [
             H("Text"),
             H("Image"),
+            H("K"),
+            H("K_eig"),
+            H("R@20 (K=1 -> K)"),
             H("Raw"),
-            H("Aligned"),
+            H("OC-BASA"),
             H("Δ vs Raw"),
             H("EASE"),
             H("Raw Side"),
-            H("Aligned Side"),
+            H("OC-BASA Side"),
             H("Δ vs Raw"),
             H("R@20"),
             H("N@20"),
@@ -438,6 +522,10 @@ def write_alignment_report(device_name=None, path=ALIGN_REPORT_MD):
                     [
                         f"{b['text']:g}",
                         f"{b['image']:g}",
+                        f"{s['clusters']['k']}",
+                        f"{s['clusters']['k_eig']}",
+                        f"{s['clusters']['grid']['1'][0]:.4f} -> "
+                        f"{s['clusters']['grid'][str(s['clusters']['k'])][0]:.4f}",
                         f"{p['raw']:.4f}",
                         C(f"{hy:.4f}", COLORS["r20"], True),
                         delta_cell((hy / p["raw"] - 1) * 100) if p["raw"] > 0 else "-",
@@ -453,6 +541,24 @@ def write_alignment_report(device_name=None, path=ALIGN_REPORT_MD):
             )
         )
     L.append(html_table(header, groups))
+    L.append("")
+    L.append("**OC-BASA per-direction blend weights β_k = β (1 - S_k2 / S_12)** over the retained content "
+             "directions (k = 1 is the leading direction, kept exactly):")
+    L.append("")
+    prof_header = [[H("Dataset", 1), H("Modality"), H("β"), H("Rank r"), H("β_k at k = (index: weight)", 1)]]
+    prof_groups = []
+    for d, s in sides.items():
+        rows = []
+        for m in MODALITIES:
+            bp = s.get("beta_profile", {}).get(m)
+            if bp is None:
+                continue
+            pts = ", ".join(f"{i + 1}: {v:.2f}" for i, v in zip(bp["index"], bp["value"]))
+            rows.append([m, f"{s['beta'][m]:g}", f"{bp['rank']}", pts])
+        if rows:
+            prof_groups.append((d.upper(), rows))
+    if prof_groups:
+        L.append(html_table(prof_header, prof_groups))
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(L))
     return True

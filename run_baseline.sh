@@ -1,24 +1,36 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# SphereAlign-MMRec: Benchmark Runner (raw features, or aligned with --aligned)
+# CRAFT-MMRec: Benchmark Runner (raw features, or CRAFT with --craft)
 # Stores optimal model hyperparameters and trains the recommenders on the raw
 # features (python main.py -m ... -d ...). Checkpoints go to saved/, results to
 # reports/benchmark_history.json and reports/baseline_report.md.
-# With --aligned (what run_aligned.sh calls) the same models and hyperparameters
-# are trained from scratch on the aligned features inside the prior-fusion
-# wrapper: <M>-<ds>-aligned-best.pth, reports/aligned_report.md and the paired
-# significance tests aligned vs raw (reports/improvement_significance.md).
-# Pipeline: run_baseline.sh (this) -> run_alignment.sh -> run_aligned.sh
+# With --craft (what run_craft.sh calls) the same models and hyperparameters
+# are trained from scratch on the OC-BASA features inside the Freq-SAPF
+# prior-fusion wrapper: <M>-<ds>-craft-best.pth, reports/craft_report.md and the
+# paired significance tests craft vs raw (reports/improvement_significance.md).
+# Pipeline: run_baseline.sh (this) -> run_alignment.sh -> run_craft.sh
+#           -> run_ablation.sh   (run_all.sh chains all four)
+#
+# The 84 raw baseline records (21 models x 4 datasets) shipped in
+# reports/benchmark_history.json are complete: a cell is skipped when its history
+# record AND its saved/<M>-<ds>-raw-best.pth checkpoint exist. The checkpoints
+# are not part of the repository, so cells without one are retrained
+# (--force_retrain re-runs everything); copy the *-raw-best.pth files into saved/
+# to reuse the shipped baseline.
 #
 # Usage Examples:
 #   ./run_baseline.sh -m FREEDOM -d sports
 #   ./run_baseline.sh -m "FREEDOM BM3" -d sports
 #   ./run_baseline.sh -m FREEDOM -d "sports baby clothing elec"
 #   ./run_baseline.sh -m all -d sports
-#   ./run_baseline.sh --aligned -m multimodal -d baby
+#   ./run_baseline.sh --craft -m multimodal -d baby
 # ==============================================================================
 
 set -e
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+    echo "run_baseline.sh needs bash >= 4 (found ${BASH_VERSION}); on macOS install a newer bash and put it first on PATH." >&2
+    exit 1
+fi
 export PYTORCH_ENABLE_MPS_FALLBACK=1
 export PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0
 
@@ -34,14 +46,8 @@ else
     PYTHON="python3"
 fi
 
-# Locate SphereAlign-MMRec directory with main.py
-if [ -f "$SCRIPT_DIR/SphereAlign-MMRec/main.py" ]; then
-    WORKDIR="$SCRIPT_DIR/SphereAlign-MMRec"
-elif [ -f "$SCRIPT_DIR/main.py" ]; then
-    WORKDIR="$SCRIPT_DIR"
-else
-    WORKDIR="$SCRIPT_DIR"
-fi
+# The repository root is the working directory (main.py lives next to this script)
+WORKDIR="$SCRIPT_DIR"
 
 # Pre-defined Model Suites (Ordered by Efficiency: Fastest -> Heaviest)
 ALL_CF_MODELS="BPR LightGCN LayerGCN SELFCFED_LGN"
@@ -58,7 +64,7 @@ EPOCHS=1000
 STOPPING_STEP=15
 BATCH_SIZE=2048
 LR=0.001
-ALIGNED=0
+CRAFT=0
 EXTRA_ARGS=""
 
 # ==============================================================================
@@ -218,6 +224,12 @@ get_model_args() {
 # Parse Command-Line Arguments
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --print-args)
+            # `--print-args MODEL DATASET`: print the registry arguments of one cell and exit
+            # (scripts/ablation.py reads them so its arms train with the baseline hyperparameters)
+            get_model_args "$2" "$3"
+            exit 0
+            ;;
         --all-models)
             MODELS="$ALL_MODELS"
             shift
@@ -238,9 +250,16 @@ while [[ $# -gt 0 ]]; do
             EXTRA_ARGS="$EXTRA_ARGS --force_retrain"
             shift
             ;;
-        --aligned)
-            ALIGNED=1
-            EXTRA_ARGS="$EXTRA_ARGS --aligned"
+        --no_save_latest|--no-save-latest)
+            EXTRA_ARGS="$EXTRA_ARGS --no_save_latest"
+            shift
+            ;;
+        --save_latest|--save-latest)
+            shift   # already the default
+            ;;
+        --craft)
+            CRAFT=1
+            EXTRA_ARGS="$EXTRA_ARGS --craft"
             shift
             ;;
         -m|--model|--models)
@@ -278,7 +297,9 @@ while [[ $# -gt 0 ]]; do
             echo "  -m, --models STR     Specific model(s) (e.g. 'FREEDOM', 'BM3', 'all', 'multimodal', 'cf')"
             echo "  -d, --datasets STR   Specific dataset(s) (e.g. 'sports', 'baby', 'all')"
             echo "  --force_retrain      Ignore existing checkpoints and restart from epoch 0"
-            echo "  --aligned            Train on the aligned features with the prior-fusion wrapper"
+            echo "  --no_save_latest     Do not write the mid-run <M>-<ds>-<tag>-latest.pth. By default it is written each"
+            echo "                       epoch so an interrupted run resumes, and deleted when the cell finishes (only -best.pth stays)"
+            echo "  --craft              Train on the OC-BASA features with the Freq-SAPF prior-fusion wrapper"
             echo "                       (needs ./run_alignment.sh; 'all' = the 17 multimodal models)"
             echo ""
             echo "Training Controls:"
@@ -298,7 +319,7 @@ done
 # Expand keywords if specified via -m or -d
 case "${MODELS,,}" in
     all)
-        if [ "$ALIGNED" = "1" ]; then MODELS="$ALL_MULTIMODAL_MODELS"; else MODELS="$ALL_MODELS"; fi
+        if [ "$CRAFT" = "1" ]; then MODELS="$ALL_MULTIMODAL_MODELS"; else MODELS="$ALL_MODELS"; fi
         ;;
     multimodal)
         MODELS="$ALL_MULTIMODAL_MODELS"
@@ -312,9 +333,9 @@ if [ "${DATASETS,,}" = "all" ]; then
     DATASETS="$ALL_DATASETS"
 fi
 
-if [ "$ALIGNED" = "1" ]; then FEATURES="aligned features + prior fusion"; else FEATURES="raw features"; fi
+if [ "$CRAFT" = "1" ]; then FEATURES="OC-BASA features + Freq-SAPF prior fusion"; else FEATURES="raw features"; fi
 echo "=================================================================="
-echo "  SphereAlign-MMRec Benchmark Runner ($FEATURES)"
+echo "  CRAFT-MMRec Benchmark Runner ($FEATURES)"
 echo "  Models:   $MODELS"
 echo "  Datasets: $DATASETS"
 echo "  Epochs:   $EPOCHS (patience: $STOPPING_STEP)"
@@ -322,6 +343,7 @@ echo "  Python:   $PYTHON"
 echo "=================================================================="
 
 cd "$WORKDIR"
+FAILED_RUNS=""
 
 # Run queued combinations
 for d in $DATASETS; do
@@ -330,18 +352,23 @@ for d in $DATASETS; do
         echo ""
         echo ">>> Queueing: $m on $d with hyperparameters: $MODEL_ARGS"
         "$PYTHON" main.py -m "$m" -d "$d" -e "$EPOCHS" --stopping_step "$STOPPING_STEP" \
-        -b "$BATCH_SIZE" --lr "$LR" $MODEL_ARGS $EXTRA_ARGS
+        -b "$BATCH_SIZE" --lr "$LR" $MODEL_ARGS $EXTRA_ARGS || FAILED_RUNS="$FAILED_RUNS $m/$d"
     done
 done
 
 echo ""
 echo "=================================================================="
-if [ "$ALIGNED" = "1" ]; then
-    echo "  All aligned runs completed."
-    echo "  Reports updated: reports/aligned_report.md, reports/improvement_significance.md"
+if [ -n "$FAILED_RUNS" ]; then
+    echo "  FAILED runs:$FAILED_RUNS (see the traceback above)"
+    echo "=================================================================="
+    exit 1
+fi
+if [ "$CRAFT" = "1" ]; then
+    echo "  All CRAFT runs completed."
+    echo "  Reports updated: reports/craft_report.md, reports/improvement_significance.md"
 else
     echo "  All baseline runs completed."
     echo "  Reports updated: reports/baseline_report.md"
-    echo "  Next: ./run_alignment.sh, then ./run_aligned.sh (same models on the aligned features)"
+    echo "  Next: ./run_alignment.sh, then ./run_craft.sh (same models on the OC-BASA features)"
 fi
 echo "=================================================================="

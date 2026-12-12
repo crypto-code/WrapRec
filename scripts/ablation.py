@@ -1,33 +1,46 @@
 #!/usr/bin/env python3
-"""Factorial ablation for SphereAlign-MMRec.
+"""Ablation for CRAFT-MMRec.
 
-The four-cell factorial separates content alignment from the fused prior:
+Every arm changes one ingredient of the full CRAFT pipeline (OC-BASA features + Freq-SAPF fusion gate
+around the temporal collective-EASE prior), measured against the matched baseline run:
 
-    raw        matched baseline arm (read from benchmark_history.json)
-    basa_only  aligned features, no prior wrapper  (isolates BASA)
-    raw_sapf   raw features + frozen prior wrapper  (isolates prior + SAPF)
-    full       matched aligned arm (read from benchmark_history.json)
+    raw           matched baseline arm (read from benchmark_history.json)
+    ocbasa_only   OC-BASA features, no prior wrapper             (isolates the alignment)
+    bapca_only    BaPCA features (behaviour-PCA, no content blend), no prior wrapper
+                  (isolates the content anchoring of OC-BASA)
+    raw_fixed     raw features + prior wrapper, alpha = 0.5 frozen (the prior without any learned gate)
+    raw_sapf      raw features + prior wrapper, one learned alpha   (fusion_gate=sapf)
+    raw_freqsapf  raw features + prior wrapper, frequency-conditioned alpha_i (fusion_gate=freq)
+    craft         matched CRAFT arm (OC-BASA features + Freq-SAPF; read from benchmark_history.json)
 
-Every dataset writes its own resume state to reports/ablation_<dataset>.json.
-The Markdown report uses the same inline-HTML table helpers as the baseline,
-aligned, and significance reports. This script never writes
+Gate comparison: raw_fixed -> raw_sapf -> raw_freqsapf isolates learning alpha and then conditioning it on
+item frequency. Phase-3 gate: ocbasa_only must not fall below raw for MMGCN and VBPR on any dataset
+(the report flags every negative cell).
+
+Every dataset writes its own resume state to reports/ablation_<dataset>.json. The Markdown report uses the
+same inline-HTML table helpers as the baseline, CRAFT and significance reports. This script never writes
 reports/benchmark_history.json; checkpoints go to a separate directory.
 
 Usage
 -----
-    python scripts/ablation_baby.py -d baby --resume
-    python scripts/ablation_baby.py -d all -m all --resume
-    python scripts/ablation_baby.py -d baby --smoke
-    python scripts/ablation_baby.py -d all --render-only
+    python scripts/ablation.py -d baby --resume
+    python scripts/ablation.py -d all -m all --resume
+    python scripts/ablation.py -d baby --smoke
+    python scripts/ablation.py -d all --render-only
     python main.py --ablation -d all -m all --resume
 """
 
 import argparse
+import functools
 import json
 import os
+import shlex
+import subprocess
 import sys
 import time
 import traceback
+
+import yaml
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CUR_DIR = os.path.dirname(SCRIPT_DIR)
@@ -39,6 +52,7 @@ os.environ.setdefault("NUMEXPR_MAX_THREADS", "8")
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "0.0")
 
+import eval_fusion as EF  # noqa: E402
 from utils.quick_start import quick_start  # noqa: E402
 from utils.ui_monitor import (  # noqa: E402
     COLORS,
@@ -53,33 +67,119 @@ from utils.ui_monitor import (  # noqa: E402
 )
 
 ALL_DATASETS = ["baby", "sports", "clothing", "elec"]
-FACTORIAL_MODELS = ["MMGCN", "VBPR", "FREEDOM", "SMORE"]
-ALL_ARMS = ["basa_only", "raw_sapf"]
+ABLATION_MODELS = ["MMGCN", "VBPR", "FREEDOM", "SMORE"]
+# canonical spelling of every registered model (YAML and checkpoint names are case-sensitive)
+CANON = {m.lower(): m for m in (
+    "BPR LightGCN LayerGCN SELFCFED_LGN ItemKNNCBF VBPR GRCN MGCN MSCA MVGAE SLMRec SMORE MMGCN FREEDOM PGL "
+    "DualGNN BM3 LGMRec DRAGON MMGCF LATTICE").split()}
+GATE_MODELS = ["MMGCN", "VBPR"]  # the Phase-3 gate cells: ocbasa_only must not fall below raw
+ALL_ARMS = ["ocbasa_only", "bapca_only", "raw_fixed", "raw_sapf", "raw_freqsapf"]
 REPORTS_DIR = os.path.join(CUR_DIR, "reports")
 
+_RAW = {"text_feature_file": "text_feat.npy", "vision_feature_file": "image_feat.npy"}
 ARM_CONFIG = {
-    "basa_only": {
-        "text_feature_file": "text_feat_aligned.npy",
-        "vision_feature_file": "image_feat_aligned.npy",
+    "ocbasa_only": {
+        "text_feature_file": EF.OCBASA_FILES["text"],
+        "vision_feature_file": EF.OCBASA_FILES["image"],
         "prior_fusion": False,
-        "feature_tag": "basa_only",
+        "feature_tag": "ocbasa_only",
     },
-    "raw_sapf": {
-        "text_feature_file": "text_feat.npy",
-        "vision_feature_file": "image_feat.npy",
-        "prior_fusion": True,
-        "feature_tag": "raw_sapf",
+    "bapca_only": {
+        "text_feature_file": EF.BAPCA_FILES["text"],
+        "vision_feature_file": EF.BAPCA_FILES["image"],
+        "prior_fusion": False,
+        "feature_tag": "bapca_only",
     },
+    "raw_fixed": {**_RAW, "prior_fusion": True, "fusion_gate": "fixed", "fusion_alpha": 0.5,
+                  "feature_tag": "raw_fixed"},
+    "raw_sapf": {**_RAW, "prior_fusion": True, "fusion_gate": "sapf", "feature_tag": "raw_sapf"},
+    "raw_freqsapf": {**_RAW, "prior_fusion": True, "fusion_gate": "freq", "feature_tag": "raw_freqsapf"},
+}
+ARM_LABEL = {
+    "raw": "Raw",
+    "ocbasa_only": "OC-BASA-only",
+    "bapca_only": "BaPCA-only",
+    "raw_fixed": "Raw+Fixed",
+    "raw_sapf": "Raw+SAPF",
+    "raw_freqsapf": "Raw+Freq-SAPF",
+    "craft": "CRAFT",
+}
+ARM_DESIGN = {
+    "raw": "benchmark_history.json raw arm",
+    "ocbasa_only": "OC-BASA features, prior_fusion=False",
+    "bapca_only": "BaPCA features, prior_fusion=False",
+    "raw_fixed": "raw features, prior_fusion=True, fusion_gate=fixed (alpha=0.5)",
+    "raw_sapf": "raw features, prior_fusion=True, fusion_gate=sapf (single learned alpha)",
+    "raw_freqsapf": "raw features, prior_fusion=True, fusion_gate=freq (alpha_i = softplus(b + omega phi_i))",
+    "craft": "benchmark_history.json craft arm",
 }
 
-MODEL_DEFAULTS = {
+MODEL_DEFAULTS = {  # main.py's own defaults of FREEDOM and BM3 (used when the registry does not override)
     "FREEDOM": {
         "dropout": [0.8],
         "reg_weight": [0.001],
         "knn_k": 10,
         "mm_image_weight": 0.1,
     },
+    "BM3": {
+        "dropout": [0.5],
+        "reg_weight": [0.01],
+        "n_layers": [1],
+    },
 }
+
+
+def _registry_parser():
+    """The subset of main.py's flags the hyperparameter registry of run_baseline.sh can emit."""
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--lr", type=float)
+    p.add_argument("--stopping_step", type=int)
+    p.add_argument("--reg_weight", type=float)
+    p.add_argument("--dropout", type=float)
+    p.add_argument("--knn_k", type=int)
+    p.add_argument("--n_layers", type=int)
+    p.add_argument("--mm_image_weight", type=float)
+    p.add_argument("--cfg", nargs="*", default=[], action="extend")
+    return p
+
+
+@functools.lru_cache(maxsize=None)
+def registry_config(model, dataset):
+    """Hyperparameters of `model` on `dataset` exactly as run_baseline.sh trains the raw and CRAFT cells.
+
+    The registry lives in run_baseline.sh (`--print-args`); its flags are converted to config entries the
+    way main.py converts them, so an ablation arm differs from the raw / CRAFT cell it is compared with
+    only in the ablated ingredient. Raises if the registry cannot be read (it needs bash >= 4)."""
+    script = os.path.join(CUR_DIR, "run_baseline.sh")
+    proc = subprocess.run(["bash", script, "--print-args", model, dataset],
+                          capture_output=True, text=True, cwd=CUR_DIR)
+    if proc.returncode != 0:
+        raise RuntimeError(f"cannot read the hyperparameter registry of run_baseline.sh "
+                           f"(bash >= 4 needed): {proc.stderr.strip()}")
+    ns, unknown = _registry_parser().parse_known_args(shlex.split(proc.stdout))
+    if unknown:
+        raise RuntimeError(f"registry flags not handled by the ablation: {unknown}")
+    cfg = {}
+    if ns.lr is not None:
+        cfg["learning_rate"] = ns.lr
+    if ns.stopping_step is not None:
+        cfg["stopping_step"] = ns.stopping_step
+    for key in ("reg_weight", "dropout", "n_layers"):
+        if getattr(ns, key) is not None:
+            cfg[key] = [getattr(ns, key)]
+    for key in ("knn_k", "mm_image_weight"):
+        if getattr(ns, key) is not None:
+            cfg[key] = getattr(ns, key)
+    for kv in ns.cfg:
+        k, v = kv.split("=", 1)
+        v = yaml.safe_load(v)
+        if isinstance(v, str):
+            try:
+                v = float(v)  # YAML 1.1 reads '3e-7' as a string
+            except ValueError:
+                pass
+        cfg[k] = v
+    return cfg
 
 
 def flatten(values):
@@ -112,10 +212,10 @@ def resolve_datasets(values):
 def resolve_models(values):
     items = flatten(values)
     if not items or any(item.lower() == "all" for item in items):
-        return list(FACTORIAL_MODELS)
+        return list(ABLATION_MODELS)
     out = []
     for item in items:
-        model = item.upper()
+        model = CANON.get(item.lower(), item)
         if model not in out:
             out.append(model)
     return out
@@ -150,7 +250,7 @@ def checkpoint_path(dataset, base, smoke, multi):
 
 
 def empty_cell():
-    return {"raw": None, "basa_only": None, "raw_sapf": None, "full": None}
+    return {arm: None for arm in ARM_LABEL}
 
 
 def load_state(json_path):
@@ -184,20 +284,23 @@ def history_arm(dataset, tag):
             continue
         value = float(row.get("recall@20", 0.0) or 0.0)
         if value > 0:
-            out[str(row["model"]).upper()] = round(value, 4)
+            name = str(row["model"])
+            out[CANON.get(name.lower(), name)] = round(value, 4)
     return out
 
 
-def alignment_ready(dataset):
+def alignment_ready(dataset, arms):
+    """True if the OC-BASA features and prior (and the BaPCA features when an arm needs them) are current."""
     try:
-        import eval_fusion as EF
-        return EF.current_alignment(dataset) is not None
+        info = EF.current_alignment(dataset)
+        return info is not None and ("bapca_only" not in arms or EF.bapca_ready(dataset, info))
     except Exception:
         return False
 
 
 def run_cell(dataset, model, arm, gpu, smoke, ckpt_dir, monitor=None,
-             epochs=1000, stopping_step=15, batch_size=2048, lr=0.001):
+             epochs=1000, stopping_step=15, batch_size=2048, lr=0.001,
+             save_latest=True, resume_cell=False):
     cfg = {
         "gpu_id": gpu,
         "seed": [999],
@@ -206,11 +309,22 @@ def run_cell(dataset, model, arm, gpu, smoke, ckpt_dir, monitor=None,
         "train_batch_size": batch_size,
         "learning_rate": lr,
         "checkpoint_dir": ckpt_dir,
-        "resume": False,
-        "force_retrain": True,
+        # <M>-<ds>-<arm>-latest.pth is written every epoch (--no_save_latest turns it off) and
+        # deleted when the cell finishes; with --resume an interrupted cell continues from it (a
+        # fresh run, without --resume, always retrains).
+        "save_latest": bool(save_latest) and not smoke,
+        "resume": bool(save_latest and resume_cell) and not smoke,
+        "force_retrain": not (save_latest and resume_cell) or smoke,
         **MODEL_DEFAULTS.get(model.upper(), {}),
+        **registry_config(model, dataset),
         **ARM_CONFIG[arm],
     }
+    if smoke:  # wiring check: 2 epochs whatever the registry says
+        cfg.update(epochs=2, stopping_step=1)
+    if cfg["resume"]:  # never resume weights trained on features/prior that were re-exported since
+        info = EF.current_alignment(dataset)
+        if info is not None:
+            cfg["alignment_hash"] = info["hash"]
     started = time.time()
     valid_score, valid_result, test_result = quick_start(
         model=model,
@@ -238,12 +352,7 @@ def write_dataset_json(dataset, results, meta):
     os.makedirs(os.path.dirname(json_path), exist_ok=True)
     payload = {
         "dataset": dataset,
-        "design": {
-            "raw": "benchmark_history.json raw arm",
-            "basa_only": "aligned features, prior_fusion=False",
-            "raw_sapf": "raw features, prior_fusion=True",
-            "full": "benchmark_history.json aligned arm",
-        },
+        "design": ARM_DESIGN,
         "meta": meta,
         "results": results,
     }
@@ -263,88 +372,98 @@ def write_outputs(datasets, results_by_dataset, meta_by_dataset, models, arms, m
             return None
         return (value / base - 1.0) * 100.0
 
-    def residual(full, basa_only, raw_sapf, raw):
-        if None in (full, basa_only, raw_sapf, raw):
+    def residual(cell):
+        """craft - ocbasa_only - raw_freqsapf + raw in recall points (None until all four exist)."""
+        vals = [cell.get(a) for a in ("craft", "ocbasa_only", "raw_freqsapf", "raw")]
+        if None in vals:
             return None
-        return (full - basa_only - raw_sapf + raw) * 100.0
+        return (vals[0] - vals[1] - vals[2] + vals[3]) * 100.0
 
     def metric(value, bold=False):
         if value is None:
             return C("-", COLORS["muted"])
         return C(f"{value:.4f}", COLORS["r20"], bold=bold)
 
-    title = "SphereAlign-MMRec Factorial Ablation"
+    title = "CRAFT-MMRec Ablation"
     if len(datasets) == 1:
-        title = f"SphereAlign-MMRec {datasets[0].title()} Factorial Ablation"
+        title = f"CRAFT-MMRec {datasets[0].title()} Ablation"
     lines = report_header(
         title,
         [
             ("Generated on", time.strftime("%Y-%m-%d %H:%M:%S")),
             ("Device", detect_device()),
-            ("Mode", "Factorial ablation (Recall@20)"),
+            ("Mode", "Ablation (Recall@20)"),
         ],
         f"Datasets: {', '.join(dataset.upper() for dataset in datasets)} | "
-        f"Models: {', '.join(models)} | New arms: BASA-only, Raw+SAPF",
+        f"Models: {', '.join(models)} | Arms: {', '.join(ARM_LABEL[a] for a in arms)}",
     )
     lines.append(
-        "`raw` and `full` are the matched baseline/aligned arms from "
-        "`benchmark_history.json`; `basa_only` and `raw_sapf` are the two new "
-        "cells run by the factorial ablation. Gain columns are relative to "
-        "`raw`; the residual is `full - basa_only - raw_sapf + raw` in recall "
-        "points.\n"
+        "`raw` and `craft` are the matched baseline/CRAFT arms from `benchmark_history.json`; the other "
+        "columns are the cells run by the ablation (see `scripts/ablation.py`). Gain columns are "
+        "relative to `raw`; the synergy is `craft - ocbasa_only - raw_freqsapf + raw` in recall points.\n"
     )
+    cols = ["raw", *ALL_ARMS, "craft"]
     header = [
         [
             H("Dataset", 2),
             H("Model", 2),
-            H("Recall@20", colspan=4, bg=GROUP_BG["recall"]),
-            H("Gain vs Raw", colspan=3, bg=GROUP_BG["stats"]),
+            H("Recall@20", colspan=len(cols), bg=GROUP_BG["recall"]),
+            H("Gain vs Raw", colspan=len(cols) - 1, bg=GROUP_BG["stats"]),
             H("Synergy", 2, bg=GROUP_BG["stats"]),
         ],
-        [
-            H("Raw"),
-            H("BASA-only"),
-            H("Raw+SAPF"),
-            H("Full"),
-            H("BASA"),
-            H("Prior"),
-            H("Full"),
-        ],
+        [H(ARM_LABEL[a]) for a in cols] + [H(ARM_LABEL[a]) for a in cols[1:]],
     ]
     groups = []
     for dataset in datasets:
         rows = []
         for model in models:
             cell = results_by_dataset[dataset].get(model, empty_cell())
-            raw = cell.get("raw")
-            basa_only = cell.get("basa_only")
-            raw_sapf = cell.get("raw_sapf")
-            full = cell.get("full")
             rows.append(
-                [
-                    C(model, weight=600),
-                    metric(raw, bold=True),
-                    metric(basa_only),
-                    metric(raw_sapf),
-                    metric(full, bold=True),
-                    delta_cell(gain(basa_only, raw)),
-                    delta_cell(gain(raw_sapf, raw)),
-                    delta_cell(gain(full, raw)),
-                    delta_cell(residual(full, basa_only, raw_sapf, raw), digits=2, suffix=" pp"),
-                ]
+                [C(model, weight=600)]
+                + [metric(cell.get(a), bold=a in ("raw", "craft")) for a in cols]
+                + [delta_cell(gain(cell.get(a), cell.get("raw"))) for a in cols[1:]]
+                + [delta_cell(residual(cell), digits=2, suffix=" pp")]
             )
         groups.append((dataset.upper(), rows))
     lines.append(html_table(header, groups))
-    lines.append("\n## Reading the factorial\n")
-    lines.append("- `basa_only - raw`: isolated effect of content alignment.")
-    lines.append("- `raw_sapf - raw`: isolated effect of the fused prior.")
-    lines.append("- `full - raw`: bundled effect.")
-    lines.append(
-        "- `full - basa_only - raw_sapf + raw`: residual synergy (positive) "
-        "or overlap (negative) in recall points."
-    )
+
+    # Phase-3 gate: OC-BASA alone must not hurt MMGCN / VBPR anywhere
+    gate_groups, negatives, seen = [], [], 0
+    for dataset in datasets:
+        rows = []
+        for model in models:
+            if model not in GATE_MODELS:
+                continue
+            cell = results_by_dataset[dataset].get(model, empty_cell())
+            raw, oc = cell.get("raw"), cell.get("ocbasa_only")
+            d = gain(oc, raw)
+            seen += d is not None
+            if d is not None and d < 0:
+                negatives.append(f"{dataset}/{model}")
+            flag = C("-", COLORS["muted"]) if d is None else C("✗ negative" if d < 0 else "✓ pass", bold=True)
+            rows.append([C(model, weight=600), metric(raw), metric(oc), delta_cell(d), flag])
+        if rows:
+            gate_groups.append((dataset.upper(), rows))
+    if gate_groups:
+        lines.append("\n## Phase-3 gate: OC-BASA-only versus raw\n")
+        lines.append(html_table([[H("Dataset"), H("Model"), H("Raw"), H("OC-BASA-only"), H("Δ"), H("Gate")]],
+                                gate_groups))
+        lines.append("")
+        if negatives:
+            lines.append(f"**Gate failed** in {len(negatives)} cell(s): {', '.join(negatives)}; revisit β / K "
+                         "before running the full CRAFT arm.")
+        elif seen:
+            lines.append("Gate passed in every completed cell.")
+        else:
+            lines.append("Gate cells pending.")
+    lines.append("\n## Reading the ablation\n")
+    lines.append("- `ocbasa_only - raw`: isolated effect of the OC-BASA alignment (features only).")
+    lines.append("- `ocbasa_only - bapca_only`: what the content anchoring (β_k blend, exact leading direction) adds over behaviour-PCA.")
+    lines.append("- `raw_sapf - raw_fixed`: effect of learning a single fusion weight α.")
+    lines.append("- `raw_freqsapf - raw_sapf`: effect of conditioning α on item frequency (the learned slope ω).")
+    lines.append("- `craft - raw`: bundled effect; `craft - ocbasa_only - raw_freqsapf + raw`: residual synergy (positive) or overlap (negative).")
     if all(meta_by_dataset[dataset].get("complete") for dataset in datasets):
-        lines.append("\nAll requested factorial cells are complete.\n")
+        lines.append("\nAll requested ablation cells are complete.\n")
     else:
         lines.append("\nPending cells are shown as `-`; rerun with `--resume` after the GPU job.\n")
     lines.append(f"\n*Updated: {time.strftime('%Y-%m-%d %H:%M:%S')}*\n")
@@ -375,6 +494,7 @@ def run_ablation(
     resume=False,
     smoke=False,
     render_only=False,
+    save_latest=True,
 ):
     datasets = resolve_datasets(datasets)
     models = resolve_models(models)
@@ -401,9 +521,9 @@ def run_ablation(
         for model, value in history_arm(dataset, "raw").items():
             if model in results:
                 results[model]["raw"] = value
-        for model, value in history_arm(dataset, "aligned").items():
+        for model, value in history_arm(dataset, "craft").items():
             if model in results:
-                results[model]["full"] = value
+                results[model]["craft"] = value
         results_by_dataset[dataset] = results
         meta_by_dataset[dataset] = {
             "complete": False,
@@ -422,25 +542,25 @@ def run_ablation(
     missing_alignment = []
     for dataset in datasets:
         raw = history_arm(dataset, "raw")
-        full = history_arm(dataset, "aligned")
+        craft = history_arm(dataset, "craft")
         for model in models:
-            if model not in raw or model not in full:
+            if model not in raw or model not in craft:
                 missing_history.append(f"{dataset}/{model}")
-        if not alignment_ready(dataset):
+        if not alignment_ready(dataset, arms):
             missing_alignment.append(dataset)
     if missing_history:
         print(
-            "missing matched raw/aligned history for: "
+            "missing matched raw/craft history for: "
             + ", ".join(missing_history)
-            + "; run the baseline and aligned pipelines first",
+            + "; run the baseline and CRAFT pipelines first",
             file=sys.stderr,
         )
         return 1
     if missing_alignment:
         print(
-            "no current aligned features/prior for: "
+            "no current OC-BASA features/prior (and BaPCA features for bapca_only) for: "
             + ", ".join(missing_alignment)
-            + "; run `python main.py --align -d ...` first",
+            + "; run `python main.py --align --bapca -d ...` first",
             file=sys.stderr,
         )
         return 1
@@ -462,8 +582,8 @@ def run_ablation(
         monitor = TrainingStudioMonitor(
             queue_jobs=[(dataset, model) for dataset, model, _ in pending],
             feature_mode="ablation",
-            title="Multi-Dataset Factorial Ablation" if multi else f"{datasets[0].title()} Factorial Ablation",
-            info=f"Target Metric: Recall@20 | Datasets: {len(datasets)} | Arms: BASA-only vs Raw+SAPF",
+            title="Multi-Dataset CRAFT Ablation" if multi else f"{datasets[0].title()} CRAFT Ablation",
+            info=f"Target Metric: Recall@20 | Datasets: {len(datasets)} | Arms: {', '.join(arms)}",
         )
 
     write_outputs(datasets, results_by_dataset, meta_by_dataset, models, arms, md_path)
@@ -479,6 +599,7 @@ def run_ablation(
                 dataset, model, arm, gpu, smoke, ckpt_dir, monitor,
                 epochs=epochs, stopping_step=stopping_step,
                 batch_size=batch_size, lr=lr,
+                save_latest=save_latest, resume_cell=resume,
             )
         except Exception as exc:
             traceback.print_exc()
@@ -504,11 +625,11 @@ def run_ablation(
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", "-m", nargs="+", default=None,
-                        help="Model names, or all (default: the four factorial models)")
+                        help="Model names, or all (default: the four ablation models)")
     parser.add_argument("--datasets", "-d", nargs="+", default=None,
                         help="Dataset names, or all (default: baby)")
     parser.add_argument("--arms", nargs="+", default=None,
-                        help="Ablation arms: basa_only, raw_sapf")
+                        help=f"Ablation arms: {', '.join(ALL_ARMS)}")
     parser.add_argument("--gpu_id", "--gpu", dest="gpu", type=int, default=0)
     parser.add_argument("--epochs", "-e", type=int, default=1000)
     parser.add_argument("--stopping_step", "-s", type=int, default=15)
@@ -517,6 +638,11 @@ def main(argv=None):
     parser.add_argument("--checkpoint_dir", default=None)
     parser.add_argument("--report_file", default=None)
     parser.add_argument("--resume", action="store_true", help="skip completed cells")
+    parser.add_argument("--save_latest", action="store_true", default=True,
+                        help="(default) store -latest.pth each epoch so an interrupted cell resumes mid-run "
+                             "with --resume; deleted when the cell finishes")
+    parser.add_argument("--no_save_latest", dest="save_latest", action="store_false",
+                        help="do not write -latest.pth")
     parser.add_argument("--smoke", action="store_true", help="2-epoch wiring check")
     parser.add_argument("--render-only", action="store_true", help="rebuild the report only")
     args = parser.parse_args(argv)
@@ -535,6 +661,7 @@ def main(argv=None):
         resume=args.resume,
         smoke=args.smoke,
         render_only=args.render_only,
+        save_latest=args.save_latest,
     )
 
 

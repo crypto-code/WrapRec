@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # coding: utf-8
 """
-SphereAlign-MMRec: paired significance testing between two run tags.
+CRAFT-MMRec: paired significance testing between two run tags.
 
 For every (model, dataset) the per-user Recall/NDCG@{10,20,50} of a baseline
-tag (default `raw`) and a treatment tag (default `aligned`) are compared
+tag (default `raw`) and a treatment tag (default `craft`) are compared
 with paired tests. Each arm is the saved best checkpoint `<model>-<dataset>-<tag>-best.pth`,
-reloaded with the *exact* config stored in it (an aligned checkpoint is rebuilt as the same
+reloaded with the *exact* config stored in it (a CRAFT checkpoint is rebuilt as the same
 PriorFusionNetwork around the same model) and scored once; the per-user metrics are cached in
 `saved/per_user/` and refreshed whenever the checkpoint is newer.
 
@@ -16,19 +16,20 @@ PriorFusionNetwork around the same model) and scored once; the per-user metrics 
   * per-model pooled gain across datasets: stratified sign-flip permutation
     test (users are only exchanged with themselves, within their dataset)
   * Holm correction over every (model, dataset) pair and over models
-  * gains per item-popularity bucket (tail / mid / head of the train degree)
+  * gains per item-popularity stratum (tail / mid / head of the train degree) with user counts and
+    paired bootstrap 95% CIs of the relative gain
 
-Runs as the last step of `python main.py --aligned` (run_aligned.sh) on the cells just trained, or
+Runs as the last step of `python main.py --craft` (run_craft.sh) on the cells just trained, or
 standalone. Results accumulate in reports/significance_history.json: a run adds or refreshes its
 (model, dataset) pairs (a pair is re-tested only when its per-user dumps changed, or with --force),
 re-pools every model it touched, and rewrites the report from all stored pairs (Holm over all of
 them). The terminal shows the training-studio view (one job per pair, one pooled job per model).
 The report uses the HTML tables of baseline_report.md: reports/improvement_significance.md for the
-default comparison (aligned vs raw, test split), otherwise
+default comparison (craft vs raw, test split), otherwise
 reports/significance_<treat>_vs_<base>_<split>.md.
 
 Usage:
-  python eval_significance.py -m all -d all --base raw --treat aligned
+  python eval_significance.py -m all -d all --base raw --treat craft
   python eval_significance.py -m FREEDOM BM3 -d baby sports
 """
 
@@ -68,7 +69,7 @@ PER_USER_DIR = os.path.join(
 )  # evaluation dumps live with the checkpoints
 DEFAULT_MD = os.path.join(CUR_DIR, "reports", "improvement_significance.md")
 SIG_HISTORY = os.path.join(CUR_DIR, "reports", "significance_history.json")
-ARM_LABEL = {"raw": "Raw", "aligned": "Aligned"}
+ARM_LABEL = {"raw": "Raw", "craft": "CRAFT"}
 TEST_METRICS = ("recall@20", "ndcg@20", "recall@10", "recall@50")
 ALPHA = 0.05
 
@@ -489,7 +490,7 @@ def _frac(k, n):
 
 
 def write_report(path, args, rows, pooled, buckets, skipped, device_name):
-    """HTML-styled significance report (layout of baseline_report.md / aligned_report.md)."""
+    """HTML-styled significance report (layout of baseline_report.md / craft_report.md)."""
     b, t = arm_label(args.base), arm_label(args.treat)
     dss = sorted({r["dataset"] for r in rows}, key=str.lower)
     models = sorted({r["model"] for r in rows}, key=str.lower)
@@ -499,7 +500,7 @@ def write_report(path, args, rows, pooled, buckets, skipped, device_name):
     )  # noqa: E731
     n_pool = sum(p["p_holm"] < ALPHA and p["mean_rel_gain"] > 0 for p in pooled)
     L = report_header(
-        f"SphereAlign-MMRec Improvement Significance ({t} vs {b}, {args.split} split)",
+        f"CRAFT-MMRec Improvement Significance ({t} vs {b}, {args.split} split)",
         [
             ("Generated on", time.strftime("%Y-%m-%d %H:%M:%S")),
             ("Device", device_name),
@@ -515,14 +516,14 @@ def write_report(path, args, rows, pooled, buckets, skipped, device_name):
     L += [
         f"Paired per-user comparison of the **{b}** and **{t}** arms of every saved best checkpoint (seed 999) on "
         f"the **{args.split}** split ([`baseline_report.md`](baseline_report.md), "
-        f"[`aligned_report.md`](aligned_report.md)); each checkpoint is reloaded with the config stored in it and "
+        f"[`craft_report.md`](craft_report.md)); each checkpoint is reloaded with the config stored in it and "
         f"scored once. Tests: two-sided paired Wilcoxon signed-rank; paired bootstrap 95% CI of "
         f"the relative gain ({args.n_boot:,} resamples); exact McNemar on Hit@20 (users lost / won by the "
         f"treatment); Holm over all {len(rows)} (model, dataset) pairs per metric. Pooled per model: stratified "
         f"sign-flip permutation of the mean relative R@20 gain across datasets ({args.n_perm:,} permutations, users "
         f"are only exchanged with themselves), Holm over models. Verdict: ✓ SIGNIFICANT when the Holm-adjusted "
         f"p < {ALPHA:g} and the gain is positive, ✗ WORSE when significant and negative, · N.S. otherwise. "
-        f"Produced by `python main.py --aligned` (`run_aligned.sh`) after training, or by "
+        f"Produced by `python main.py --craft` (`run_craft.sh`) after training, or by "
         f"`python eval_significance.py -m all -d all --base {args.base} --treat {args.treat}`; every run adds its "
         f"pairs to `reports/significance_history.json` and this report is rebuilt from all stored pairs.\n",
         "## Per (Model, Dataset)\n",
@@ -586,12 +587,13 @@ def write_report(path, args, rows, pooled, buckets, skipped, device_name):
             H("Dataset", 2),
             H("Pairs", 2),
             H("Significant Gain (Holm)", colspan=2, bg=GROUP_BG["stats"]),
+            H("Wins", colspan=2, bg=GROUP_BG["stats"]),
             H("R@20 CI > 0", 2),
-            H("Median Relative Gain", colspan=3, bg=GROUP_BG["recall"]),
+            H("Median Relative Gain", colspan=4, bg=GROUP_BG["recall"]),
             H("Min ΔR@20", 2),
             H("Max p Holm (R@20)", 2),
         ],
-        [H("R@20"), H("NDCG@20"), H("R@10"), H("R@20"), H("R@50")],
+        [H("R@20"), H("NDCG@20"), H("R@20"), H("NDCG@20"), H("R@10"), H("R@20"), H("NDCG@20"), H("R@50")],
     ]
     groups = []
     for d in dss + ["all"]:
@@ -607,11 +609,14 @@ def write_report(path, args, rows, pooled, buckets, skipped, device_name):
                         str(len(rs)),
                         _frac(sum(sig(r) for r in rs), len(rs)),
                         _frac(sum(sig(r, "ndcg@20") for r in rs), len(rs)),
+                        _frac(sum(r["recall@20"]["rel"] > 0 for r in rs), len(rs)),
+                        _frac(sum(r["ndcg@20"]["rel"] > 0 for r in rs), len(rs)),
                         _frac(
                             sum(r["recall@20"]["rel_ci"][0] > 0 for r in rs), len(rs)
                         ),
                         med("recall@10"),
                         med("recall@20"),
+                        med("ndcg@20"),
                         med("recall@50"),
                         delta_cell(min(r["recall@20"]["rel"] for r in rs) * 100),
                         _p_cell(max(r["recall@20"]["p_holm"] for r in rs)),
@@ -656,9 +661,10 @@ def write_report(path, args, rows, pooled, buckets, skipped, device_name):
     if buckets:
         L += [
             "## Recall@20 by Test-Item Popularity\n",
-            "Recall@20 restricted to the test items of one bucket of the train-split item degree: tail = degree <= 5, "
+            "Recall@20 restricted to the test items of one stratum of the train-split item degree: tail = degree <= 5, "
             "head = top 20% of the degrees of items seen in train, mid = the rest. Users without a test item in the "
-            "bucket are dropped; the user count of each bucket (tail / mid / head) is under the dataset name.\n",
+            "stratum are dropped; the user count of each stratum (tail / mid / head) is under the dataset name. The CI "
+            f"is the paired bootstrap 95% interval of the relative gain ({args.n_boot:,} resamples).\n",
         ]
         names = (
             ("tail(<=5)", "Tail (degree <= 5)", GROUP_BG["recall"]),
@@ -667,8 +673,8 @@ def write_report(path, args, rows, pooled, buckets, skipped, device_name):
         )
         header = [
             [H("Dataset", 2), H("Model", 2)]
-            + [H(label, colspan=3, bg=bg) for _, label, bg in names],
-            [H(b), H(t), H("Δ")] * len(names),
+            + [H(label, colspan=4, bg=bg) for _, label, bg in names],
+            [H(b), H(t), H("Δ"), H("95% CI")] * len(names),
         ]
         bk = {(x["model"], x["dataset"], x["bucket"]): x for x in buckets}
         groups = []
@@ -681,13 +687,14 @@ def write_report(path, args, rows, pooled, buckets, skipped, device_name):
                 for key, _, _ in names:
                     x = bk.get((m, d, key))
                     if x is None:
-                        row += ["-", "-", C("-", COLORS["muted"])]
+                        row += ["-", "-", C("-", COLORS["muted"]), "-"]
                         continue
                     users[key] = x["n_users"]
                     row += [
                         f"{x['base']:.4f}",
                         C(f"{x['treat']:.4f}", COLORS["r20"], True),
                         delta_cell(x["rel"] * 100),
+                        _ci_cell(x["rel_ci"]) if "rel_ci" in x else "-",
                     ]
                 out.append(row)
             n = " / ".join(f"{users[k]:,}" if k in users else "-" for k, _, _ in names)
@@ -780,7 +787,9 @@ def test_cell(mon, model, ds, args, device):
         treat, args.split
     )
     if not np.array_equal(ua, ub):
-        raise RuntimeError(f"user order differs between arms for {model}/{ds}")
+        err = RuntimeError(f"user order differs between arms for {model}/{ds}")
+        mon.fail_job(err, status="⏭ USER MISMATCH")
+        return f"{type(err).__name__}: {err}"
     row = {"model": model, "dataset": ds}
     mon.step("Paired tests", f"{len(ua):,} users", total=len(TEST_METRICS))
     for i, metric in enumerate(TEST_METRICS):
@@ -804,6 +813,7 @@ def test_cell(mon, model, ds, args, device):
         _, vb = subset_recall(top_b, offs, flat, deg, sel)
         mon.advance(i + 1, detail=name)
         if len(va):
+            _, rel_ci = paired_bootstrap(va, vb, n_boot=args.n_boot)
             buckets.append(
                 {
                     "model": model,
@@ -813,6 +823,7 @@ def test_cell(mon, model, ds, args, device):
                     "base": float(va.mean()),
                     "treat": float(vb.mean()),
                     "rel": float((vb.mean() - va.mean()) / max(va.mean(), 1e-12)),
+                    "rel_ci": [float(rel_ci[0]), float(rel_ci[1])],
                 }
             )
     a = row["recall@20"]
@@ -889,7 +900,7 @@ def main(argv=None):
     ap.add_argument("-m", "--models", nargs="+", default=["all"])
     ap.add_argument("-d", "--datasets", nargs="+", default=["all"])
     ap.add_argument("--base", default="raw")
-    ap.add_argument("--treat", default="aligned")
+    ap.add_argument("--treat", default="craft")
     ap.add_argument("--split", default="test", choices=["test", "valid"])
     ap.add_argument("--checkpoint_dir", default=os.path.join(CUR_DIR, "saved"))
     ap.add_argument("--n_boot", type=int, default=10000)
@@ -1007,7 +1018,7 @@ def main(argv=None):
     for r, q in zip(pooled_rows, holm([r["p_perm"] for r in pooled_rows])):
         r["p_holm"] = float(q)
 
-    default_pair = (args.base, args.treat, args.split) == ("raw", "aligned", "test")
+    default_pair = (args.base, args.treat, args.split) == ("raw", "craft", "test")
     out_md = os.path.abspath(
         args.output
         or (

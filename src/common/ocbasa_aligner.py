@@ -1,47 +1,59 @@
 # coding: utf-8
 """
-BASA: Behaviour-Anchored Spectral Alignment (closed form, deterministic, train split only).
+OC-BASA: Orthogonal-Complement Behaviour-Anchored Spectral Alignment (closed form, deterministic, train
+split only), the feature stage (C + R) of CRAFT. Also holds the shared train-split utilities (PPMI,
+temporal Gram, probes) and the behaviour-anchored-PCA alternative (BaPCA) used as an ablation.
 
 Two uses:
 
-1. **Aligned features** (`align_modality` / `BASA.aligned`), the only feature input of the aligned
-   recommenders (main.py --aligned). For one modality with preprocessed content X_hat = U S V^T
+1. **Aligned features** (`align_modality` / `OCBASA.aligned`), the only feature input of the CRAFT
+   recommenders (main.py --craft). For one modality with preprocessed content X_hat = U S V^T
    (n_items x p) we look for Z = X_hat T inside the content subspace whose Gram matrix matches the
-   blended target
+   blended target. Every admissible Z is U A, and
 
-       K_beta = w X_hat X_hat^T / s1  +  beta [M]_+ / s2,     w = max(1 - beta, CONTENT_FLOOR)
+       B_beta = diag(max(1 - beta_k, floor) S_k^2 / s1) + D^(1/2) [U^T M U]_+ D^(1/2) / s2 = Q Lambda Q^T,
+       Z = U Q Lambda^(1/2),      beta_k = beta (1 - S_k^2 / S_1^2),   D = diag(beta_k)
 
-   where M is the positive PMI of train-split co-consumption, s1, s2 are Frobenius norms and [.]_+ is the
-   PSD part within the content subspace. Every admissible Z is U A, and
+   where M is the positive PMI of train-split co-consumption (optionally restricted to behaviour
+   clusters), s1, s2 are Frobenius norms and [.]_+ is the nearest PSD matrix.
 
-       B_beta = w S^2 / s1 + beta [U^T M U]_+ / s2 = Q Lambda Q^T,    Z = U Q Lambda^(1/2)
-
-   * beta = 0 gives Z Z^T = X_hat X_hat^T / s1 (the content geometry, unchanged); larger beta moves the
-     geometry toward co-consumption.
+   * **Per-direction beta (the OC-BASA idea).** The blend weight falls with content energy: the leading
+     content direction has beta_1 = 0 (pure content geometry, exactly preserved: e_1 is an eigenvector
+     of B_beta), low-energy directions get the full beta. Behaviour is injected where the content is
+     weak (the orthogonal complement of what the backbone already reads from content), never over its
+     strong directions. The symmetric form D^(1/2) G D^(1/2) keeps B_beta PSD (diag(beta_k) G would not
+     be symmetric).
+   * beta = 0 gives Z Z^T = X_hat X_hat^T / s1 (the content geometry, unchanged).
    * Content subspace: the top singular directions holding ENERGY (99.9%) of ||X_hat||^2. The discarded
      tail is numerical noise of the encoder; behaviour mass projected onto it would be amplified into
      directions the content does not support.
    * B_beta is positive definite (content weight >= CONTENT_FLOOR, behaviour part PSD), so Z has full
-     rank in the subspace with no eigenvalue clamp: every content direction is kept. Column signs are
-     fixed (largest-magnitude entry positive), so the export is reproducible across devices.
+     rank in the subspace with no eigenvalue clamp. Column signs are fixed (largest-magnitude entry
+     positive), so the export is reproducible across devices.
+   * **Cluster-aware behaviour target** (`behavior_clusters`, `block_ppmi`): with K > 1 behaviour
+     clusters (spectral clustering of the train PPMI, K from the eigengap and validated by
+     `OCBASA.probe_clusters`), M is replaced by its within-cluster block, so items that are PPMI-close
+     only through a shared context (formula and strollers in baby registries) are not pulled
+     together. One content basis U is kept, so cosines across clusters stay comparable. K = 1 is the
+     global OC-BASA.
    * Imputed (mean-filled) image rows carry no content; they are completed from the PPMI-weighted mean
      of their co-consumption neighbours' Z (else the mean row). No row is ever zero.
-    * Moment matching (`moment_match`): the export is F_i = mu + c * H [z_i / ||z_i||, 0] at the raw
-      width, with mu the raw mean row, c the raw mean centred row norm and H a reflection that makes the
-      variation orthogonal to mu. Model hyperparameters tuned on the raw features therefore see the same
-      width, scale and shared mean (VBPR does not train without that mean, even on raw features), while
-      cosine neighbourhoods are exactly those of Z (all rows share one norm). The normalized directions
-      s_i = z_i / ||z_i|| are the spherical part of SphereAlign; exported rows share a radius but are not
-      unit vectors.
-   * beta is chosen per (dataset, modality) by a train-internal **complementarity probe** (`BASA.probe`):
+   * Moment matching (`moment_match`): the export is F_i = mu + c * H [z_i / ||z_i||, 0] at the raw
+     width, with mu the raw mean row, c the raw mean centred row norm and H a reflection that makes the
+     variation orthogonal to mu. Model hyperparameters tuned on the raw features therefore see the same
+     width, scale and shared mean, while cosine neighbourhoods are exactly those of Z (all rows share
+     one norm). Works for any input width.
+   * beta is chosen per (dataset, modality) by a train-internal **complementarity probe** (`OCBASA.probe`):
      10% of each user's train items are held out, EASE, PPMI and Z are refitted on the rest, and the
      probe ranks items by z(EASE) + sum_m lambda_m z(item-kNN on modality m) (cosine, k = 10; z = per-user
-     standardisation, as in the fusion wrapper). A recommender trained on the interactions already has
-     the co-consumption signal, so the probe asks what the modalities add on top of CF and of each other:
-     every (beta_text, beta_image) pair is scored with its lambdas tuned on a grid, per-user Recall@20 is
-     averaged over 3 held-out folds, and the chosen pair is the one with the smallest beta_text +
-     beta_image (closest to the content the models were tuned on) whose recall is within one paired
-     standard error of the best pair. Validation and test are never read.
+     standardisation, as in the fusion wrapper). Every (beta_text, beta_image) pair is scored with its
+     lambdas tuned on a grid, per-user Recall@20 is averaged over 3 held-out folds, and the chosen pair
+     is the one with the smallest beta_text + beta_image whose recall is within one paired standard error
+     of the best pair. `OCBASA.probe_clusters` then compares K in {1, K_eig/2, K_eig, 2 K_eig} at the
+     chosen betas with the same rule (smallest K within one SE). Validation and test are never read.
+   * **BaPCA** (`bapca_align`): the alternative alignment baseline, Z = U Q_+ Lambda_+^(1/2) from the
+     eigendecomposition of [U^T M U]_+ alone: a projection onto the behavioural principal directions
+     with no content blend and no per-direction weights, exported by the same moment matching.
 
 2. **Temporal co-consumption** (`temporal_gram`) for the prior of the fusion wrapper
    (common/prior_fusion.py): K_tau = sum_u X_u^T K_u X_u with (K_u)_jk = exp(-|t_j - t_k| / tau) over the
@@ -65,6 +77,7 @@ import torch
 BETA_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)
 ENERGY = 0.999           # content subspace: the top directions holding this share of ||X_hat||_F^2
 CONTENT_FLOOR = 0.05     # minimum weight of the content Gram in the blend (keeps B_beta positive definite)
+CLUSTER = {'kmax': 32, 'dims': 64, 'seed': 0, 'min_gap': 1e-3, 'se': 1.0}   # behaviour clusters: K cap, embedding width
 PROBE = {'frac': 0.1, 'seed': 0, 'folds': 3, 'k': 10, 'topn': 20, 'users': 20000, 'ease_c': 100.0,
          'lams': (0.0, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0), 'se': 1.0}
 
@@ -234,11 +247,11 @@ def content_svd(X_hat, tol=1e-6):
     """Thin SVD of X_hat in float64: (U n x r, S r), keeping singular values above tol * S_max."""
     dev = linalg_device(X_hat.device)
     try:
-        U, S, _ = torch.linalg.svd(X_hat.to(dev, torch.float64), full_matrices=False)
+        U, S, _ = torch.linalg.svd(X_hat.to(dev).to(torch.float64), full_matrices=False)
     except RuntimeError as e:
         if not is_oom(e) or dev.type == 'cpu':
             raise
-        U, S, _ = torch.linalg.svd(X_hat.to('cpu', torch.float64), full_matrices=False)
+        U, S, _ = torch.linalg.svd(X_hat.to('cpu').to(torch.float64), full_matrices=False)
     keep = S > tol * S[0]
     return U[:, keep].contiguous(), S[keep].contiguous()
 
@@ -274,17 +287,95 @@ def fix_signs(Z):
     return Z * torch.where(sgn == 0, torch.ones_like(sgn), sgn)
 
 
-def blend_align(U, S, M, beta, energy=ENERGY, floor=CONTENT_FLOOR):
-    """Gram-blended alignment Z = U_r Q Lambda^(1/2) (float32, n x r), see the module docstring."""
+def beta_profile(S, beta):
+    """OC-BASA per-direction blend weights beta_k = beta (1 - S_k^2 / S_1^2): 0 on the leading content
+    direction, rising to beta on the weakest. S: retained singular values, descending."""
+    S = torch.as_tensor(S)
+    return beta * (1.0 - (S ** 2) / (S[0] ** 2 + 1e-12))
+
+
+def oc_gram(U, S, M, beta, energy=ENERGY, floor=CONTENT_FLOOR):
+    """B_beta (r x r, symmetric PSD) of OC-BASA, see the module docstring; returns (B, U_r, S_r)."""
     r = energy_rank(S, energy)
     U, S = U[:, :r], S[:r]
     s1 = torch.sqrt((S ** 4).sum())
-    B = max(1.0 - beta, floor) * torch.diag(S ** 2) / s1
+    bk = beta_profile(S, beta)
+    B = torch.diag((1.0 - bk).clamp_min(floor) * S ** 2 / s1)
     if beta > 0:
         s2 = float(np.sqrt((np.asarray(M.data, dtype=np.float64) ** 2).sum())) or 1.0
-        B = B + beta * psd_part(U.T @ _sparse_matmul(M, U)) / s2
+        d = bk.clamp_min(0).sqrt()
+        B = B + d[:, None] * psd_part(U.T @ _sparse_matmul(M, U)) * d[None, :] / s2
+    return B, U, S
+
+
+def blend_align(U, S, M, beta, energy=ENERGY, floor=CONTENT_FLOOR):
+    """OC-BASA alignment Z = U_r Q Lambda^(1/2) (float32, n x r), see the module docstring."""
+    B, U, _ = oc_gram(U, S, M, beta, energy, floor)
     lam, Q = torch.linalg.eigh(0.5 * (B + B.T))
     return fix_signs(U @ (Q * lam.clamp_min(0).sqrt())).float()
+
+
+def bapca_align(U, S, M, energy=ENERGY, tol=1e-8):
+    """Behaviour-anchored PCA (ablation baseline): Z = U_r Q_+ Lambda_+^(1/2) from the eigendecomposition
+    of [U_r^T M U_r]_+ alone (columns ascending, like blend_align). No content blend, no per-direction
+    weights."""
+    r = energy_rank(S, energy)
+    U = U[:, :r]
+    lam, Q = torch.linalg.eigh(psd_part(U.T @ _sparse_matmul(M, U)))
+    keep = lam > tol * lam.max().clamp_min(1e-300)
+    return fix_signs(U @ (Q[:, keep] * lam[keep].sqrt())).float()
+
+
+# ---------------------------------------------------------------------------
+# Behaviour clusters (cluster-aware OC-BASA)
+# ---------------------------------------------------------------------------
+def spectral_embedding(M, dims=CLUSTER['dims']):
+    """Top eigenpairs of the normalised co-consumption graph D^(-1/2) M D^(-1/2) (M symmetric PPMI):
+    (eigenvalues descending, eigenvectors n x d). Items without co-consumption have a zero row."""
+    from scipy.sparse.linalg import eigsh
+    M = sp.csr_matrix(M, dtype=np.float64)
+    n = M.shape[0]
+    deg = np.asarray(M.sum(1)).ravel()
+    dinv = np.where(deg > 0, 1.0 / np.sqrt(np.maximum(deg, 1e-300)), 0.0)
+    A = sp.diags(dinv) @ M @ sp.diags(dinv)
+    d = int(min(dims, n - 2))
+    v0 = np.random.default_rng(CLUSTER['seed']).standard_normal(n)
+    lam, vec = eigsh(A, k=d, which='LA', v0=v0)
+    order = np.argsort(-lam)
+    return lam[order], vec[:, order]
+
+
+def eigengap_k(lam, kmin=2, kmax=CLUSTER['kmax']):
+    """Number of clusters at the largest eigengap lam_k - lam_(k+1), k in [kmin, kmax]."""
+    kmax = int(min(kmax, len(lam) - 1))
+    gaps = lam[kmin - 1:kmax] - lam[kmin:kmax + 1]
+    return int(kmin + np.argmax(gaps)) if len(gaps) else int(kmin)
+
+
+def kmeans_labels(emb, k, seed=CLUSTER['seed']):
+    """Cluster labels (n,) from row-normalised spectral coordinates (first k eigenvectors)."""
+    from sklearn.cluster import KMeans
+    X = np.asarray(emb[:, :k], dtype=np.float64)
+    X = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-12)
+    return KMeans(n_clusters=int(k), n_init=3, random_state=seed).fit_predict(X).astype(np.int32)
+
+
+def behavior_clusters(M, k=None, embedding=None):
+    """(labels, k, eigenvalues) of the behaviour clusters of the train PPMI M. k = None takes the
+    eigengap estimate; k = 1 is a single cluster. `embedding` reuses a `spectral_embedding(M)` result."""
+    lam, emb = embedding if embedding is not None else spectral_embedding(M)
+    if k is None:
+        k = eigengap_k(lam)
+    if k <= 1:
+        return np.zeros(M.shape[0], dtype=np.int32), 1, lam
+    return kmeans_labels(emb, int(k)), int(k), lam
+
+
+def block_ppmi(M, labels):
+    """M restricted to pairs inside one behaviour cluster (scipy csr)."""
+    Mc = sp.csr_matrix(M).tocoo()
+    keep = labels[Mc.row] == labels[Mc.col]
+    return sp.csr_matrix((Mc.data[keep], (Mc.row[keep], Mc.col[keep])), shape=Mc.shape)
 
 
 def complete_rows(Z, invalid, M):
@@ -327,7 +418,8 @@ def moment_match(Z, raw):
     n, D = np.asarray(raw).shape
     mu, c = raw_moments(raw)
     m = float(np.linalg.norm(mu))
-    Z = Z.float()[:, -(D - 1 if m > 0 else D):]          # eigh order is ascending: last columns strongest
+    keep = D - 1 if m > 0 else D
+    Z = Z.float()[:, Z.shape[1] - min(keep, Z.shape[1]):]  # eigh order is ascending: last columns strongest
     F = torch.zeros(n, D, dtype=torch.float32, device=Z.device)
     F[:, :Z.shape[1]] = c * rownorm(Z)
     if m > 0:
@@ -341,11 +433,13 @@ def moment_match(Z, raw):
     return F
 
 
-def align_modality(U, S, M, beta, invalid, raw):
-    """Aligned features of one modality (float32 CPU, raw width): blend, complete, moment-match, so
-    every model is built with the same layer shapes and input moments as on the raw features."""
-    Z = blend_align(U, S, M, beta).cpu()
-    return moment_match(complete_rows(Z, invalid, M), raw)
+def align_modality(U, S, M, beta, invalid, raw, method='ocbasa', M_full=None):
+    """Aligned features of one modality (float32 CPU, raw width): blend (`method` 'ocbasa', or 'bapca'
+    which ignores beta), complete, moment-match, so every model is built with the same layer shapes and
+    input moments as on the raw features. Imputed rows are completed from `M_full` (default `M`: pass the
+    unblocked PPMI when `M` is a cluster block)."""
+    Z = (bapca_align(U, S, M) if method == 'bapca' else blend_align(U, S, M, beta)).cpu()
+    return moment_match(complete_rows(Z, invalid, M if M_full is None else M_full), raw)
 
 
 # ---------------------------------------------------------------------------
@@ -426,7 +520,7 @@ class HybridProbe:
                         sc.add_(feats[g], alpha=lam)
                 sc[fr, fc] = -float('inf')
                 top = sc.topk(self.topn, dim=1).indices
-                res[u][s:s + len(us)] = (hit.gather(1, top).sum(1).double().cpu() / n_probe).numpy()
+                res[u][s:s + len(us)] = (hit.gather(1, top).sum(1).cpu().double() / n_probe).numpy()
                 del sc
             del feats, hit
             if on_chunk is not None:
@@ -437,16 +531,18 @@ class HybridProbe:
 # ---------------------------------------------------------------------------
 # High-level API
 # ---------------------------------------------------------------------------
-class BASA:
-    """Caches per-dataset quantities (train split, PPMI, content bases)."""
+class OCBASA:
+    """Caches per-dataset quantities (train split, PPMI, content bases, behaviour clusters)."""
 
-    def __init__(self, data_dir, dataset, device=None, text_file='text_feat.npy', image_file='image_feat.npy'):
+    def __init__(self, data_dir, dataset, device=None, text_file='text_feat.npy', image_file='image_feat.npy',
+                 cluster_k=1):
         self.data_dir, self.dataset = data_dir, dataset
         self.device = torch.device(device) if device is not None else default_device()
         self.df, self.n_users, self.n_items = load_split(data_dir, dataset)
         self.R_train = interaction_matrix(self.df, self.n_users, self.n_items, 0)
         self.M = build_ppmi(self.R_train)
         root = os.path.join(data_dir, dataset)
+        self.root = root
         self.files = {'text': os.path.join(root, text_file), 'image': os.path.join(root, image_file)}
         self.raw = {m: np.load(p).astype(np.float32) for m, p in self.files.items()}
         for k, v in self.raw.items():
@@ -454,8 +550,52 @@ class BASA:
                 raise ValueError(f'{k} features have {v.shape[0]} rows, expected {self.n_items}')
         self.invalid = {m: detect_imputed(v) for m, v in self.raw.items()}
         self.invalid['text'][:] = False  # text is never imputed (unit-norm sentence embeddings)
-        self._xhat, self._svd = {}, {}
+        self._xhat, self._svd, self._emb = {}, {}, {}
+        self.k, self.labels, self._M_target = 1, None, None
+        self.set_clusters(cluster_k)
 
+    # -- behaviour clusters -------------------------------------------------------------------------
+    def embedding(self, M=None):
+        """Spectral embedding of the full-train PPMI (cached)."""
+        if M is not None:
+            return spectral_embedding(M)
+        if 'full' not in self._emb:
+            self._emb['full'] = spectral_embedding(self.M)
+        return self._emb['full']
+
+    def cluster_path(self):
+        return os.path.join(self.root, 'behavior_clusters.npy')
+
+    def set_clusters(self, k):
+        """Use K behaviour clusters of the full train PPMI as the behaviour target (K = 1: global)."""
+        k = int(k)
+        if k == self.k and (k == 1 or self.labels is not None):
+            return
+        self.k, self._M_target = k, None
+        if k <= 1:
+            self.k, self.labels = 1, None
+            return
+        labels, _, _ = behavior_clusters(self.M, k, self.embedding())
+        self.labels = labels
+        np.save(self.cluster_path(), labels)
+
+    @property
+    def M_target(self):
+        """Behaviour target of the full train split: the PPMI, or its within-cluster block."""
+        if self.k <= 1:
+            return self.M
+        if self._M_target is None:
+            self._M_target = block_ppmi(self.M, self.labels)
+        return self._M_target
+
+    def target(self, M):
+        """Behaviour target of another PPMI M (a probe fold's): clusters are re-estimated on M itself,
+        so a held-out part of the train split never shapes its own probe."""
+        if self.k <= 1:
+            return M
+        return block_ppmi(M, behavior_clusters(M, self.k)[0])
+
+    # -- content ------------------------------------------------------------------------------------
     def xhat(self, modality):
         if modality not in self._xhat:
             self._xhat[modality] = preprocess(self.raw[modality], self.device, self.invalid[modality])
@@ -477,36 +617,72 @@ class BASA:
             self._svd[modality] = out
         return self._svd[modality]
 
-    def aligned(self, modality, beta, M=None):
-        """Aligned features of one modality (float32 CPU, raw width) fitted on M (default: train PPMI)."""
+    def aligned(self, modality, beta, M=None, method='ocbasa', M_full=None):
+        """Aligned features of one modality (float32 CPU, raw width) fitted on the behaviour target M
+        (default: the train target, clustered when K > 1; a given M is a target already, and `M_full` the
+        unblocked PPMI completing imputed rows, default M). `method='bapca'` gives the BaPCA baseline."""
         U, S = self.svd(modality)
-        return align_modality(U, S, self.M if M is None else M, beta, self.invalid[modality], self.raw[modality])
+        if M is None:
+            M, M_full = self.M_target, self.M
+        return align_modality(U, S, M, beta, self.invalid[modality], self.raw[modality], method, M_full=M_full)
 
-    def _probe_fold(self, f, users, arms, combos, modalities, step, advance, device):
-        """Per-user recall of every combo on held-out fold `f` (refits EASE, PPMI and Z on its fit part)."""
+    # -- probes -------------------------------------------------------------------------------------
+    def _over_folds(self, fold_fn):
+        """Mean over PROBE['folds'] of fold_fn(f, device) -> {key: per-user recall}; a fold that runs out
+        of accelerator memory is redone on the CPU."""
+        folds = PROBE['folds']
+        acc = None
+        for f in range(folds):
+            rec = None
+            try:
+                rec = fold_fn(f, self.device)
+            except (RuntimeError, MemoryError) as e:
+                if not is_oom(e) or self.device.type == 'cpu':
+                    raise
+            if rec is None:
+                release_device(self.device)
+                rec = fold_fn(f, torch.device('cpu'))
+            acc = {k: v / folds for k, v in rec.items()} if acc is None else \
+                {k: acc[k] + rec[k] / folds for k in acc}
+            del rec
+        return acc
+
+    def _probe_users(self):
+        users = np.flatnonzero(np.diff(sp.csr_matrix(self.R_train).indptr) >= 3)     # held out in every fold
+        if len(users) > PROBE['users']:
+            users = np.sort(np.random.default_rng(PROBE['seed']).choice(users, PROBE['users'], replace=False))
+        return users
+
+    def _hybrid_recall(self, R_fit, R_probe, users, graphs, combos, step, advance, device, tag):
         from common.prior_fusion import collective_ease      # lazy: prior_fusion imports this module
-        tag = f"fold {f + 1}/{PROBE['folds']}" + ('' if device == self.device else f' on {device.type}')
-        R_fit, R_probe = split_probe(self.R_train, seed=PROBE['seed'] + f)
-        M_fit = build_ppmi(R_fit)
-        graphs = {}
-        for m in modalities:
-            U, S = self.svd(m)
-            if U.device != device:
-                U, S = U.to(device), S.to(device)
-            step(f'Probe {tag}: {m} kNN graphs', f'{len(arms)} arms, rank {energy_rank(S)}/{len(S)}', total=len(arms))
-            for i, arm in enumerate(arms):
-                F = self.raw[m] if arm == 'raw' else \
-                    align_modality(U, S, M_fit, float(arm[5:]), self.invalid[m], self.raw[m]).numpy()
-                graphs[f'{m}/{arm}'] = knn_graph(F, device=device)
-                del F
-                advance(i + 1, arm)
-            del U, S
         step(f'Probe {tag}: EASE on the fit split', f'{len(users):,} probe users')
         W, _, _ = collective_ease(R_fit, c=PROBE['ease_c'], device=device, as_tensor=True)
         hp = HybridProbe(W, R_fit, R_probe, users, device=device)
         del W
         step(f'Probe {tag}: hybrid rankings', f'{len(combos):,} per user')
         return hp.run(graphs, combos, on_chunk=lambda c, n: advance(c, f'chunk {c}/{n}'))
+
+    def _probe_fold(self, f, users, arms, combos, modalities, step, advance, device):
+        """Per-user recall of every combo on held-out fold `f` (refits EASE, PPMI and Z on its fit part)."""
+        tag = f"fold {f + 1}/{PROBE['folds']}" + ('' if device == self.device else f' on {device.type}')
+        R_fit, R_probe = split_probe(self.R_train, seed=PROBE['seed'] + f)
+        M_fit = self.target(build_ppmi(R_fit))
+        M_full = build_ppmi(R_fit) if self.k > 1 else M_fit
+        graphs = {}
+        for m in modalities:
+            U, S = self.svd(m)
+            ldev = linalg_device(device)         # float64 factors stay on the CPU when the device is MPS
+            if U.device != ldev:
+                U, S = U.to(ldev), S.to(ldev)
+            step(f'Probe {tag}: {m} kNN graphs', f'{len(arms)} arms, rank {energy_rank(S)}/{len(S)}', total=len(arms))
+            for i, arm in enumerate(arms):
+                F = self.raw[m] if arm == 'raw' else \
+                    align_modality(U, S, M_fit, float(arm[5:]), self.invalid[m], self.raw[m], M_full=M_full).numpy()
+                graphs[f'{m}/{arm}'] = knn_graph(F, device=device)
+                del F
+                advance(i + 1, arm)
+            del U, S
+        return self._hybrid_recall(R_fit, R_probe, users, graphs, combos, step, advance, device, tag)
 
     def probe(self, modalities=('text', 'image'), betas=BETA_GRID, step=None, advance=None):
         """Train-internal complementarity probe; chooses one beta per modality (see the module docstring).
@@ -524,28 +700,12 @@ class BASA:
         advance = advance or (lambda *a, **k: None)
         arms = ['raw'] + [f'beta={b:g}' for b in betas]
         lams = PROBE['lams']
-        users = np.flatnonzero(np.diff(sp.csr_matrix(self.R_train).indptr) >= 3)     # held out in every fold
-        if len(users) > PROBE['users']:
-            users = np.sort(np.random.default_rng(PROBE['seed']).choice(users, PROBE['users'], replace=False))
+        users = self._probe_users()
         combos = {'ease': {'cf': 1.0}}
         for at in itertools.product(arms, repeat=len(modalities)):
             for ls in itertools.product(lams, repeat=len(modalities)):
                 combos[('joint', at, ls)] = {'cf': 1.0, **{f'{m}/{a}': l for m, a, l in zip(modalities, at, ls)}}
-        folds = PROBE['folds']
-        acc = None
-        for f in range(folds):
-            rec = None
-            try:
-                rec = self._probe_fold(f, users, arms, combos, modalities, step, advance, self.device)
-            except (RuntimeError, MemoryError) as e:
-                if not is_oom(e) or self.device.type == 'cpu':
-                    raise
-            if rec is None:                       # out of memory on the accelerator: redo this fold on the CPU
-                release_device(self.device)
-                rec = self._probe_fold(f, users, arms, combos, modalities, step, advance, torch.device('cpu'))
-            acc = {k: v / folds for k, v in rec.items()} if acc is None else \
-                {k: acc[k] + rec[k] / folds for k in acc}
-            del rec
+        acc = self._over_folds(lambda f, dev: self._probe_fold(f, users, arms, combos, modalities, step, advance, dev))
 
         mean = lambda k: float(acc[k].mean())                                           # noqa: E731
         joint = {}
@@ -562,10 +722,72 @@ class BASA:
         ok = [at for at in cands if gap_se[at][0] <= PROBE['se'] * gap_se[at][1]]
         chosen = min(ok, key=lambda at: (sum(float(a[5:]) for a in at), -float(joint[at].mean())))
         name = lambda at: '|'.join(f'{m}={a[5:] if a != "raw" else "raw"}' for m, a in zip(modalities, at))  # noqa: E731
-        return {'users': int(len(users)), 'folds': folds, 'ease': mean('ease'),
+        return {'users': int(len(users)), 'folds': PROBE['folds'], 'ease': mean('ease'),
                 'beta': {m: float(a[5:]) for m, a in zip(modalities, chosen)},
                 'grid': {name(at): [float(v.mean()), *gap_se.get(at, (None, None))] for at, v in joint.items()},
                 'best': name(top), 'chosen': name(chosen), 'raw': float(joint[('raw',) * len(modalities)].mean())}
+
+    def _cluster_fold(self, f, users, ks, beta, combos, modalities, step, advance, device):
+        """Per-user recall of every cluster count in `ks` (K = 1: global OC-BASA) on held-out fold `f`; the
+        clusters are re-estimated on the fit part's PPMI."""
+        tag = f"fold {f + 1}/{PROBE['folds']}" + ('' if device == self.device else f' on {device.type}')
+        R_fit, R_probe = split_probe(self.R_train, seed=PROBE['seed'] + f)
+        M_fit = build_ppmi(R_fit)
+        emb = spectral_embedding(M_fit) if any(k > 1 for k in ks) else None
+        graphs = {}
+        for m in modalities:
+            U, S = self.svd(m)
+            ldev = linalg_device(device)         # float64 factors stay on the CPU when the device is MPS
+            if U.device != ldev:
+                U, S = U.to(ldev), S.to(ldev)
+            step(f'Probe {tag}: {m} cluster kNN graphs', f'K in {list(ks)}', total=len(ks))
+            for i, k in enumerate(ks):
+                Mk = M_fit if k <= 1 else block_ppmi(M_fit, behavior_clusters(M_fit, k, emb)[0])
+                F = align_modality(U, S, Mk, beta[m], self.invalid[m], self.raw[m], M_full=M_fit).numpy()
+                graphs[f'{m}/K{k}'] = knn_graph(F, device=device)
+                del F
+                advance(i + 1, f'K={k}')
+            del U, S
+        return self._hybrid_recall(R_fit, R_probe, users, graphs, combos, step, advance, device, tag)
+
+    def probe_clusters(self, beta, modalities=('text', 'image'), step=None, advance=None):
+        """Learns the number of behaviour clusters K at the chosen `beta` ({modality: beta}).
+
+        The eigengap of the full-train PPMI gives K_eig; the candidates are K in {1, K_eig/2, K_eig,
+        2 K_eig} (K = 1: global OC-BASA). Each candidate is scored like `probe` (per-user held-out
+        Recall@20 of z(EASE) + sum_m lambda_m z(kNN_m) with the lambdas tuned per candidate, clusters
+        re-estimated on every fold's fit part, 3 folds) and the chosen K is the smallest whose recall is
+        within PROBE['se'] paired standard errors of the best candidate, so clusters are used only where
+        they help. Returns {'k', 'k_eig', 'eigenvalues', 'grid': {K: [recall, gap to best, SE]}, 'best'}."""
+        import itertools
+        step = step or (lambda *a, **k: None)
+        advance = advance or (lambda *a, **k: None)
+        step('Behaviour clusters: spectral embedding', f'{self.n_items:,} items')
+        lam = self.embedding()[0]
+        k_eig = eigengap_k(lam)
+        ks = sorted({1, max(2, k_eig // 2), k_eig, min(2 * k_eig, len(lam) - 1)})
+        lams = PROBE['lams']
+        users = self._probe_users()
+        combos = {}
+        for k in ks:
+            for ls in itertools.product(lams, repeat=len(modalities)):
+                combos[(k, ls)] = {'cf': 1.0, **{f'{m}/K{k}': l for m, l in zip(modalities, ls)}}
+        acc = self._over_folds(
+            lambda f, dev: self._cluster_fold(f, users, ks, beta, combos, modalities, step, advance, dev))
+        best = {}
+        for k in ks:
+            ls = max(itertools.product(lams, repeat=len(modalities)),
+                     key=lambda ls: (float(acc[(k, ls)].mean()), -sum(ls)))
+            best[k] = acc[(k, ls)]
+        top = max(ks, key=lambda k: float(best[k].mean()))
+        gap_se = {}
+        for k in ks:
+            d = best[top].astype(np.float64) - best[k]
+            gap_se[k] = (float(d.mean()), float(d.std(ddof=1) / np.sqrt(len(d))) if len(d) > 1 else 0.0)
+        ok = [k for k in ks if gap_se[k][0] <= CLUSTER['se'] * gap_se[k][1]]
+        return {'k': int(min(ok)), 'k_eig': int(k_eig), 'best': int(top),
+                'eigenvalues': [round(float(v), 5) for v in lam[:CLUSTER['kmax'] + 1]],
+                'grid': {str(k): [float(best[k].mean()), *gap_se[k]] for k in ks}}
 
 
 def file_fingerprint(*paths):
