@@ -4,7 +4,7 @@
 
 Sources (every one is optional; a figure whose inputs are missing is skipped with a printed message):
   reports/benchmark_history.json  raw / craft run records (preferred), else baseline_report.md / craft_report.md
-  reports/alignment_report.md     OC-BASA probes, K and beta_k profile (data/<ds>/craft_features.json is preferred)
+  reports/alignment_report.md     OC-BASA probes, K and beta_k profile (data/<ds>/craft/craft_features.json is preferred)
   reports/improvement_significance.md (else reports/significance_history.json, key craft_vs_raw_test)
   reports/ablation_<dataset>.json (else reports/ablation*.md)
   data/<ds>/<ds>.inter, README.md dataset statistics
@@ -334,7 +334,7 @@ def merge_gate(comparison, records):
 
 
 # --------------------------------------------------------------------------------------------------
-# Alignment: data/<ds>/craft_features.json (preferred) or reports/alignment_report.md
+# Alignment: data/<ds>/craft/craft_features.json (preferred) or reports/alignment_report.md
 def _alignment_row(dataset):
     return {
         "dataset": dataset, "beta_text": None, "beta_image": None, "k": None, "k_eig": None,
@@ -349,7 +349,7 @@ def _delta(new, old):
 
 
 def parse_sidecar(path, dataset):
-    """Alignment row of one data/<ds>/craft_features.json (see scripts/eval_fusion.py)."""
+    """Alignment row of one data/<ds>/craft/craft_features.json (see scripts/eval_fusion.py)."""
     with open(path, "r", encoding="utf-8") as f:
         side = json.load(f)
     row = _alignment_row(dataset.upper())
@@ -435,7 +435,7 @@ def collect_alignment(report_path, data_dir):
     """Alignment rows ordered like DATASETS; the sidecar of a dataset overrides its Markdown row."""
     rows = {r["dataset"]: r for r in parse_alignment_md(report_path)}
     for dataset in DATASETS:
-        path = Path(data_dir) / dataset.lower() / "craft_features.json"
+        path = Path(data_dir) / dataset.lower() / "craft" / "craft_features.json"
         if not path.exists():
             continue
         try:
@@ -1064,7 +1064,7 @@ def chart_beta_alpha(alignment, comparison, out_dir, dpi):
             style_axes(prof_ax, axis="both")
         else:
             prof_ax.axis("off")
-            prof_ax.text(0.5, 0.5, "no β_k profile found\n(data/<ds>/craft_features.json or\nthe alignment report profile table)",
+            prof_ax.text(0.5, 0.5, "no β_k profile found\n(data/<ds>/craft/craft_features.json or\nthe alignment report profile table)",
                          ha="center", va="center", color=TEXT_MUTED, fontsize=9.5)
     else:
         for ax in (beta_ax, prof_ax):

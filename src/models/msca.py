@@ -42,13 +42,13 @@ class MSCA(GeneralRecommender):
         nn.init.xavier_uniform_(self.item_id_embedding.weight)
 
         dataset_path = os.path.abspath(config['data_path'] + config['dataset'])
-        image_adj_file = os.path.join(dataset_path, 'image_adj_{}_{}{}.pt'.format(
+        image_adj_file = os.path.join(self.cache_dir(dataset_path), 'image_adj_{}_{}{}.pt'.format(
             self.knn_k, self.is_sparse, self.feature_cache_suffix()))
-        text_adj_file = os.path.join(dataset_path, 'text_adj_{}_{}{}.pt'.format(
+        text_adj_file = os.path.join(self.cache_dir(dataset_path), 'text_adj_{}_{}{}.pt'.format(
             self.knn_k, self.is_sparse, self.feature_cache_suffix()))
         # '_cooc2': graph keeps only item pairs co-occurring > 1 times (official MSCA rule);
         # the legacy 'struct_adj_{k}.pt' cache was built without that filter and must not be reused.
-        struct_adj_file = os.path.join(dataset_path, 'struct_adj_{}_cooc2.pt'.format(self.knn_k))
+        struct_adj_file = os.path.join(self.cache_dir(dataset_path), 'struct_adj_{}_cooc2.pt'.format(self.knn_k))
 
         # construct normalized interaction matrix and adjacency matrix
         self.norm_R, self.norm_adj = self.get_norm_adj_mat()

@@ -50,7 +50,7 @@ class PGL(GeneralRecommender):
         nn.init.xavier_uniform_(self.user_text.weight)
 
         dataset_path = os.path.abspath(config['data_path'] + config['dataset'])
-        mm_adj_file = os.path.join(dataset_path, 'mm_adj_freedomdsp_{}_{}{}.pt'.format(
+        mm_adj_file = os.path.join(self.cache_dir(dataset_path), 'mm_adj_freedomdsp_{}_{}{}.pt'.format(
             self.knn_k, int(10 * self.mm_image_weight), self.feature_cache_suffix()))
 
         if self.v_feat is not None:

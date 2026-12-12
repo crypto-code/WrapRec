@@ -75,11 +75,11 @@ class LATTICE(GeneralRecommender):
 
         dataset_path = os.path.abspath(config["data_path"] + config["dataset"])
         image_adj_file = os.path.join(
-            dataset_path,
+            self.cache_dir(dataset_path),
             "image_adj_{}{}.pt".format(self.knn_k, self.feature_cache_suffix()),
         )
         text_adj_file = os.path.join(
-            dataset_path,
+            self.cache_dir(dataset_path),
             "text_adj_{}{}.pt".format(self.knn_k, self.feature_cache_suffix()),
         )
 

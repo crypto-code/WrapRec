@@ -13,16 +13,18 @@
 #      imputed rows are completed from PPMI neighbours; the export is
 #      moment-matched to the raw features. beta and K are chosen by train-internal
 #      item-kNN probes (10% of each user's train items held out). Exported as
-#      data/<ds>/{text,image}_feat_ocbasa.npy (+ craft_features.json,
-#      behavior_clusters.npy). With --bapca also {text,image}_feat_bapca.npy
-#      (ablation arm bapca_only).
+#      data/<ds>/craft/features/{text,image}_feat_ocbasa.npy (+ behavior_clusters.npy;
+#      the sidecar craft/craft_features.json). With --bapca also
+#      craft/features/{text,image}_feat_bapca.npy (ablation arm bapca_only).
+#      Every generated file lives under data/<ds>/craft/ (or data/<ds>/cache/ for the
+#      models' kNN graphs); the dataset's root keeps only the raw files.
 #   2. Temporal collective EASE prior W (frozen part of the fusion wrapper):
 #      A = R^T R + eta*K_tau + lambda_F*F F^T + gamma*I, where K_tau links items a
 #      user bought close in time (train timestamps) and F are the exported
 #      OC-BASA text/image features. The recipe (tau, eta, text weight, image
 #      beta, lambda_F, gamma) is picked by a train-internal prior probe. W, diag(P)
 #      and per-user prior statistics (incl. label-flipped train scores) are
-#      cached as data/<ds>/craft_W_* (elec: 15 GB; solved on the accelerator in
+#      cached as data/<ds>/craft/prior/craft_W_* (elec: 15 GB; solved on the accelerator in
 #      fp32 when it fits, else CPU LAPACK). The prior alone is scored on
 #      validation once.
 # Datasets whose features and prior are current are skipped (--force redoes them).
@@ -96,9 +98,9 @@ echo "=================================================================="
 
 echo ""
 echo "=================================================================="
-echo "  OC-BASA features: data/<dataset>/{text,image}_feat_ocbasa.npy"
-echo "  Sidecar:          data/<dataset>/craft_features.json (beta, K, recipe)"
-echo "  Prior:            data/<dataset>/craft_W_*.npy"
+echo "  OC-BASA features: data/<dataset>/craft/features/{text,image}_feat_ocbasa.npy"
+echo "  Sidecar:          data/<dataset>/craft/craft_features.json (beta, K, recipe)"
+echo "  Prior:            data/<dataset>/craft/prior/craft_W_*.npy"
 echo "  Report:           reports/alignment_report.md"
 echo "  Next: ./run_craft.sh trains the models on them"
 echo "=================================================================="

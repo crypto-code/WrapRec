@@ -117,6 +117,13 @@ class GeneralRecommender(AbstractRecommender):
                                  for p in (t_feat_file_path, v_feat_file_path) if os.path.isfile(p))
                 self.feature_cache_tag = hashlib.md5((feat_files + '|' + stamp).encode('utf-8')).hexdigest()[:8]
 
+    @staticmethod
+    def cache_dir(dataset_path):
+        """data/<dataset>/cache/: generated caches (kNN graphs of the models) stay out of the raw dataset folder."""
+        path = os.path.join(dataset_path, 'cache')
+        os.makedirs(path, exist_ok=True)
+        return path
+
     def feature_cache_suffix(self):
         """Filename suffix isolating kNN-graph caches by feature source."""
         return f'_{self.feature_cache_tag}' if self.feature_cache_tag else ''

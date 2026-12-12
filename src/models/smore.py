@@ -43,9 +43,9 @@ class SMORE(GeneralRecommender):
         nn.init.xavier_uniform_(self.item_id_embedding.weight)
 
         dataset_path = os.path.abspath(config['data_path'] + config['dataset'])
-        image_adj_file = os.path.join(dataset_path, 'image_adj_{}_{}{}.pt'.format(
+        image_adj_file = os.path.join(self.cache_dir(dataset_path), 'image_adj_{}_{}{}.pt'.format(
             self.image_knn_k, self.sparse, self.feature_cache_suffix()))
-        text_adj_file = os.path.join(dataset_path, 'text_adj_{}_{}{}.pt'.format(
+        text_adj_file = os.path.join(self.cache_dir(dataset_path), 'text_adj_{}_{}{}.pt'.format(
             self.text_knn_k, self.sparse, self.feature_cache_suffix()))
 
         self.norm_adj = self.get_adj_mat()

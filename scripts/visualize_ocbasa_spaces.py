@@ -4,11 +4,11 @@
 
 Reads (all optional, a panel whose inputs are missing is skipped with a message):
   data/<ds>/{text,image}_feat.npy            raw features
-  data/<ds>/{text,image}_feat_ocbasa.npy     OC-BASA features exported by `main.py --align`
-  data/<ds>/{text,image}_feat_bapca.npy      BaPCA features (`--align --bapca`)
-  data/<ds>/craft_features.json              sidecar: beta, clusters (K, K_eig, probe grid), beta_profile
-  data/<ds>/behavior_clusters.npy            learned behaviour-cluster labels (K > 1)
-  data/<ds>/craft_W_*.npy                    frozen temporal collective-EASE prior
+  data/<ds>/craft/features/{text,image}_feat_ocbasa.npy   OC-BASA features exported by `main.py --align`
+  data/<ds>/craft/features/{text,image}_feat_bapca.npy    BaPCA features (`--align --bapca`)
+  data/<ds>/craft/craft_features.json                      sidecar: beta, clusters (K, K_eig, probe grid), beta_profile
+  data/<ds>/craft/features/behavior_clusters.npy           learned behaviour-cluster labels (K > 1)
+  data/<ds>/craft/prior/craft_W_*.npy                      frozen temporal collective-EASE prior
   data/<ds>/<ds>.inter, i_id_mapping.csv, meta_*.json   train degrees, ASINs, titles
   reports/benchmark_history.json             learned Freq-SAPF gate (alpha, omega) of CRAFT runs
 
@@ -32,12 +32,13 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 DEFAULT_OUTPUT = ROOT / "images" / "ocbasa_feature_exploration"
 DEFAULT_HISTORY = ROOT / "reports" / "benchmark_history.json"
-SIDECAR = "craft_features.json"
-CLUSTER_FILE = "behavior_clusters.npy"
+# generated files live in data/<ds>/craft/ (see common/ocbasa_aligner.py); paths relative to data/<ds>/
+SIDECAR = "craft/craft_features.json"
+CLUSTER_FILE = "craft/features/behavior_clusters.npy"
 MODALITIES = ("text", "image")
 RAW_FILES = {"text": "text_feat.npy", "image": "image_feat.npy"}
-OCBASA_FILES = {"text": "text_feat_ocbasa.npy", "image": "image_feat_ocbasa.npy"}
-BAPCA_FILES = {"text": "text_feat_bapca.npy", "image": "image_feat_bapca.npy"}
+OCBASA_FILES = {m: f"craft/features/{m}_feat_ocbasa.npy" for m in MODALITIES}
+BAPCA_FILES = {m: f"craft/features/{m}_feat_bapca.npy" for m in MODALITIES}
 STATE_LABELS = {"raw": "raw", "ocbasa": "OC-BASA", "bapca": "BaPCA"}
 STATE_COLORS = {"raw": "#F59E0B", "ocbasa": "#2563EB", "bapca": "#059669"}
 FIGURES = ("spherical", "shared", "clusters", "beta", "alpha", "align3d")
@@ -89,7 +90,7 @@ def parse_args(argv=None):
     parser.add_argument("--svd-dim", type=int, default=128)
     parser.add_argument("--space", choices=["ppmi", "prior"], default="prior",
                         help="shared item sphere built from the frozen CRAFT prior or the train PPMI")
-    parser.add_argument("--prior-file", default=None, help="craft_W_*.npy (default: the sidecar's / newest)")
+    parser.add_argument("--prior-file", default=None, help="craft/prior/craft_W_*.npy (default: the sidecar's / newest)")
     parser.add_argument("--perplexity", type=int, default=25)
     parser.add_argument("--clusters", type=int, nargs="+", default=[8, 12, 16, 20],
                         help="K sweep of the shared sphere (the learned K is added)")
@@ -230,7 +231,7 @@ def discover_prior(data_dir, sidecar):
     if cache and (data_dir / cache).exists():
         return data_dir / cache
     candidates = [
-        p for p in data_dir.glob("craft_W_*.npy") if not p.name.endswith("_diagP.npy")
+        p for p in data_dir.glob("craft/prior/craft_W_*.npy") if not p.name.endswith("_diagP.npy")
     ]
     return max(candidates, key=lambda p: p.stat().st_mtime) if candidates else None
 
@@ -433,7 +434,7 @@ class Context:
             except (OSError, ValueError) as err:
                 note(f"  could not read {path.name}: {err}")
         else:
-            note(f"  no {SIDECAR} in {self.dir} (run main.py --align); beta/K information unavailable")
+            note(f"  no {SIDECAR} under {self.dir} (run main.py --align); beta/K information unavailable")
         self.R = self.degree = self.ratings = None
         inter = self.dir / f"{self.dataset}.inter"
         if inter.exists():
@@ -1304,7 +1305,7 @@ def draw_shared(ctx):
     if space == "prior":
         prior_path = Path(args.prior_file) if args.prior_file else discover_prior(ctx.dir, ctx.sidecar)
         if prior_path is None or not prior_path.exists():
-            note("  no craft_W_*.npy prior found (pass --prior-file); falling back to the train PPMI")
+            note("  no craft/prior/craft_W_*.npy prior found (pass --prior-file); falling back to the train PPMI")
             space = "ppmi"
         else:
             W = np.load(prior_path, mmap_mode="r")

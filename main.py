@@ -8,7 +8,7 @@ Prior for backbone-agnostic multimodal recommendation (OC-BASA features + Freq-S
 
     # 2. Alignment (run_alignment.sh): OC-BASA features per modality (beta chosen by a train-internal probe,
     #    the number of behaviour clusters K learned by a second one), exported to
-    #    data/<ds>/{text,image}_feat_ocbasa.npy (+ _bapca.npy with --bapca), plus the frozen temporal
+    #    data/<ds>/craft/features/{text,image}_feat_ocbasa.npy (+ _bapca.npy with --bapca), plus the frozen temporal
     #    collective-EASE prior of the fusion wrapper (OC-BASA features as side information, recipe chosen
     #    by a third probe). Closed form, train split only. Writes reports/alignment_report.md.
     python main.py --align -d all

@@ -3,7 +3,7 @@
 # CRAFT-MMRec: CRAFT Runner (step 3)
 #
 # Trains every feature-using model from scratch on the OC-BASA features only
-# (data/<ds>/{text,image}_feat_ocbasa.npy from ./run_alignment.sh), wrapped,
+# (data/<ds>/craft/features/{text,image}_feat_ocbasa.npy from ./run_alignment.sh), wrapped,
 # unmodified, in PriorFusionNetwork (src/common/prior_fusion.py):
 #     S(u, i) = z_u(model(u, i)) + alpha_i * z_u(R_u W)_i,
 #     alpha_i = softplus(b + omega * phi(f_i))          (Freq-SAPF)

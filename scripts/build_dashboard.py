@@ -10,7 +10,7 @@ Inputs (every one of them may be missing; a missing input becomes null / "pendin
     reports/benchmark_history.json      raw and craft run records (feature_mode 'raw' / 'craft')
     reports/significance_history.json   key 'craft_vs_raw_test' (paired tests, craft vs raw)
     reports/ablation_<ds>.json          ablation arms per dataset (ablation_<ds>_smoke.json is ignored)
-    data/<ds>/craft_features.json       OC-BASA / cluster / prior sidecar per dataset
+    data/<ds>/craft/craft_features.json OC-BASA / cluster / prior sidecar per dataset
 
 Only index.html is written, and only between the markers; running the script twice gives the same file
 (the payload has no timestamp, it carries a content digest instead).
@@ -182,7 +182,7 @@ FEATURE_KEYS = ("beta", "probe", "clusters", "beta_profile", "aligner", "hash", 
 def build_features():
     out = {}
     for ds in DATASETS:
-        d = load_json(path("data", ds, "craft_features.json"))
+        d = load_json(path("data", ds, "craft", "craft_features.json"))
         if not isinstance(d, dict):
             continue
         item = {k: d[k] for k in FEATURE_KEYS if k in d}

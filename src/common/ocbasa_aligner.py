@@ -74,6 +74,24 @@ import numpy as np
 import scipy.sparse as sp
 import torch
 
+# Everything CRAFT generates lives under data/<dataset>/craft/ (the dataset's root keeps only the raw files):
+#   craft/craft_features.json   sidecar: chosen beta, K, probes, prior recipe, hashes
+#   craft/features/             OC-BASA / BaPCA feature files and behavior_clusters.npy
+#   craft/prior/                frozen temporal collective-EASE prior (W, diag(P), user statistics)
+# Paths below are relative to data/<dataset>/ (feature files are also what the models' config names).
+CRAFT_DIR = 'craft'
+FEATURE_DIR = os.path.join(CRAFT_DIR, 'features')
+PRIOR_DIR = os.path.join(CRAFT_DIR, 'prior')
+SIDECAR = os.path.join(CRAFT_DIR, 'craft_features.json')
+CLUSTER_FILE = os.path.join(FEATURE_DIR, 'behavior_clusters.npy')
+
+
+def ensure_parent(path):
+    """Create the folder of `path` (generated files go into subfolders of the dataset directory)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
+
+
 BETA_GRID = (0.0, 0.25, 0.5, 0.75, 1.0)
 ENERGY = 0.999           # content subspace: the top directions holding this share of ||X_hat||_F^2
 CONTENT_FLOOR = 0.05     # minimum weight of the content Gram in the blend (keeps B_beta positive definite)
@@ -564,7 +582,7 @@ class OCBASA:
         return self._emb['full']
 
     def cluster_path(self):
-        return os.path.join(self.root, 'behavior_clusters.npy')
+        return os.path.join(self.root, CLUSTER_FILE)
 
     def set_clusters(self, k):
         """Use K behaviour clusters of the full train PPMI as the behaviour target (K = 1: global)."""
@@ -577,7 +595,7 @@ class OCBASA:
             return
         labels, _, _ = behavior_clusters(self.M, k, self.embedding())
         self.labels = labels
-        np.save(self.cluster_path(), labels)
+        np.save(ensure_parent(self.cluster_path()), labels)
 
     @property
     def M_target(self):

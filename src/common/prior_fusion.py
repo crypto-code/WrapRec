@@ -69,6 +69,9 @@ import torch.nn.functional as Fnn
 from common.abstract_recommender import AbstractRecommender
 from common.ocbasa_aligner import (
     OCBASA,
+    PRIOR_DIR,
+    SIDECAR,
+    ensure_parent,
     PROBE,
     ENERGY,
     CONTENT_FLOOR,
@@ -88,7 +91,6 @@ from common.ocbasa_aligner import (
 )
 
 GIB = 1024**3
-SIDECAR = "craft_features.json"  # written by eval_fusion (main.py --align); holds the chosen recipe
 DEFAULT_RECIPE = {
     "tau": 30.0,
     "eta": 1.0,
@@ -577,7 +579,7 @@ def probe_prior(basa, beta_text, step=None, advance=None, device=None):
 
 
 # ---------------------------------------------------------------------------
-# Prior cache: data/<dataset>/craft_W_<recipe>_<hash>.npy (+ .json, _diagP.npy, _users.npz)
+# Prior cache: data/<dataset>/craft/prior/craft_W_<recipe>_<hash>.npy (+ .json, _diagP.npy, _users.npz)
 # ---------------------------------------------------------------------------
 # Bump when the prior/aligner maths changes: it is part of the cache key, so stale W files are never reused.
 PRIOR_CODE_VERSION = 1
@@ -598,7 +600,7 @@ def prior_cache_path(data_dir, dataset, recipe=None):
         sort_keys=True,
     )
     h = hashlib.md5((key + file_fingerprint(*files)).encode()).hexdigest()[:10]
-    return os.path.join(root, f"craft_W_{recipe_name(r)}_{h}.npy")
+    return os.path.join(root, PRIOR_DIR, f"craft_W_{recipe_name(r)}_{h}.npy")
 
 
 def companion(path, kind):
@@ -680,7 +682,7 @@ def build_prior(
         step("Write W cache", f"{W.nbytes / GIB:.1f} GiB")
         if os.path.exists(companion(path, "users")):
             os.remove(companion(path, "users"))  # statistics of a previous W
-        np.save(path, W)
+        np.save(ensure_parent(path), W)
         np.save(companion(path, "diag"), dP)
         with open(path + ".json", "w") as f:
             json.dump(info, f, indent=1)

@@ -15,7 +15,7 @@ For every dataset, from the train split only (validation and test are never read
      K in {1, K_eig/2, K_eig, 2 K_eig} at the chosen betas (clusters re-estimated on every fold) and the
      smallest K within one standard error of the best is learned (K = 1: global OC-BASA). The behaviour
      target of the alignment is then the within-cluster block of the PPMI.
-  3. Export `data/<ds>/{text,image}_feat_ocbasa.npy` (moment-matched to the raw features: raw width,
+  3. Export `data/<ds>/craft/features/{text,image}_feat_ocbasa.npy` (moment-matched to the raw features: raw width,
      raw mean row, raw centred norm; refitted on the full train split with the chosen beta and K), and with
      `--bapca` the BaPCA features `*_feat_bapca.npy` (ablation arm bapca_only).
   4. The frozen prior of the fusion wrapper (common/prior_fusion.py): temporal collective EASE on the
@@ -25,7 +25,7 @@ For every dataset, from the train split only (validation and test are never read
      information, raw content as side information). Then W, diag(P), the per-user statistics with the
      label-flipped train scores, and the prior alone scored on validation as a sanity check.
 
-`data/<ds>/craft_features.json` records the betas, K, the probes, the prior recipe, the input
+`data/<ds>/craft/craft_features.json` records the betas, K, the probes, the prior recipe, the input
 fingerprint and the alignment hash (features + recipe) that CRAFT checkpoints record. A dataset whose
 export and prior are current is skipped unless `--force`. Writes reports/alignment_report.md.
 """
@@ -51,6 +51,10 @@ from common.ocbasa_aligner import (
     ENERGY,
     CONTENT_FLOOR,
     CLUSTER,
+    FEATURE_DIR,
+    PRIOR_DIR,
+    SIDECAR,
+    ensure_parent,
     PROBE,
     beta_profile,
     energy_rank,  # noqa: E402
@@ -58,7 +62,6 @@ from common.ocbasa_aligner import (
     release_device,
 )
 from common.prior_fusion import (
-    SIDECAR,
     GIB,
     PRIOR_PROBE,
     build_prior,
@@ -88,8 +91,9 @@ REPORTS = os.path.join(CUR_DIR, "reports")
 ALIGN_REPORT_MD = os.path.join(REPORTS, "alignment_report.md")
 MODALITIES = ("text", "image")
 RAW_FILES = {"text": "text_feat.npy", "image": "image_feat.npy"}
-OCBASA_FILES = {"text": "text_feat_ocbasa.npy", "image": "image_feat_ocbasa.npy"}
-BAPCA_FILES = {"text": "text_feat_bapca.npy", "image": "image_feat_bapca.npy"}
+# relative to data/<ds>/ (generated features live in data/<ds>/craft/features/, never next to the raw files)
+OCBASA_FILES = {m: os.path.join(FEATURE_DIR, f"{m}_feat_ocbasa.npy") for m in MODALITIES}
+BAPCA_FILES = {m: os.path.join(FEATURE_DIR, f"{m}_feat_bapca.npy") for m in MODALITIES}
 ALIGNER = {
     "method": "ocbasa",
     "beta_grid": list(BETA_GRID),
@@ -101,6 +105,7 @@ ALIGNER = {
 
 
 def write_json(path, data, indent=1):
+    ensure_parent(path)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=indent)
@@ -205,7 +210,7 @@ def alignment_hash(features_hash, recipe):
 def prune_priors(ds, keep, data_dir=DATA_DIR):
     """Delete prior caches of `ds` other than `keep` (stale recipes or inputs); returns bytes freed."""
     freed = 0
-    for p in glob.glob(os.path.join(data_dir, ds, "craft_W_*.npy")):
+    for p in glob.glob(os.path.join(data_dir, ds, PRIOR_DIR, "craft_W_*.npy")):
         if p == keep or p.endswith("_diagP.npy"):
             continue
         for q in (p, p + ".json", companion(p, "diag"), companion(p, "users")):
@@ -264,7 +269,7 @@ def _save_features(root, names, Z):
     """Write one feature file per modality atomically; returns the sidecar file records."""
     files = {}
     for m in MODALITIES:
-        path = os.path.join(root, names[m])
+        path = ensure_parent(os.path.join(root, names[m]))
         np.save(path + ".tmp.npy", Z[m])
         os.replace(path + ".tmp.npy", path)
         files[m] = {
@@ -404,7 +409,7 @@ def align_dataset(mon, ds, force=False, bapca=False):
     side["prior"] = {
         "recipe": recipe,
         "name": recipe_name(recipe),
-        "cache": os.path.basename(prior.path),
+        "cache": os.path.relpath(prior.path, os.path.join(DATA_DIR, ds)),  # craft/prior/<file>
         "probe": probe,
         "valid": info["valid"],
     }

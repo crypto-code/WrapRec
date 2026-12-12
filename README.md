@@ -8,7 +8,7 @@
 
 CRAFT retrains every feature-using multimodal recommender from scratch in three stages:
 
-1. **Align** text and image features with train co-consumption using **OC-BASA** (*Orthogonal-Complement Behavioral Anchored Spectral Alignment*, `src/common/ocbasa_aligner.py`). The blend weight is per content direction, `β_k = β(1 - S_k²/S_1²)`, so the dominant content direction is kept exactly. The behavior target is the within-cluster block of the train PPMI; the number of clusters K is learned on held-out train items (`K = 1` is global OC-BASA).
+1. **Align** text and image features with train co-consumption using **OC-BASA** (*Orthogonal-Complement Behavioral Anchored Spectral Alignment*, `src/common/ocbasa_aligner.py`). The blend weight is per content direction, `β_k = β(1 - S_k2/S_12)`, so the dominant content direction is kept exactly. The behavior target is the within-cluster block of the train PPMI; the number of clusters K is learned on held-out train items (`K = 1` is global OC-BASA).
 2. **Build a prior**: a frozen, closed-form temporal collective-EASE item-item map from train interactions, their timing and the OC-BASA features (`src/common/prior_fusion.py`).
 3. **Fuse** the prior with each model's scores inside `PriorFusionNetwork` through **Freq-SAPF** (*Frequency-Conditioned Adaptive Score-Level Prior Fusion*): `S(u,i) = z_u(s(u,i)) + α_i · z_u(R_u W)_i`, with `α_i = softplus(b + ω·φ(f_i))` and `φ` a clipped log of the item's train frequency `f_i`. Only `b` and `ω` are learned; the gate starts at `α = 0.5`.
 
@@ -87,7 +87,7 @@ Every script has `--help` and picks its Python from `$VIRTUAL_ENV`, `./.venv`, `
 | Step | Command | Main outputs |
 | :--- | :--- | :--- |
 | Baselines | `python main.py -m <models> -d <datasets>` | `saved/<Model>-<dataset>-raw-best.pth` |
-| Alignment | `python main.py --align -d all [--bapca] [--force]` | `data/<dataset>/{text,image}_feat_ocbasa.npy`, `craft_features.json` (β, K, recipe), `behavior_clusters.npy`, `craft_W_*` |
+| Alignment | `python main.py --align -d all [--bapca] [--force]` | `data/<dataset>/craft/features/{text,image}_feat_ocbasa.npy` (+ `behavior_clusters.npy`), `craft/craft_features.json` (β, K, recipe), `craft/prior/craft_W_*` |
 | CRAFT | `python main.py --craft -m all -d all` | `saved/<Model>-<dataset>-craft-best.pth`, per-user dumps in `saved/per_user/` |
 | Ablation | `python main.py --ablation -d all -m all --resume` | `reports/ablation.md`, `reports/ablation_<dataset>.json` |
 
@@ -135,7 +135,8 @@ Every arm changes one ingredient and is compared with the matched `raw` / `craft
 |-- reports/                 # baseline report and history (CRAFT reports are written here)
 |-- images/                  # CRAFT overview figure (.drawio source + .png)
 |-- evaluation/              # upstream MMRec reference results
-|-- data/                    # datasets, generated features and prior caches (gitignored)
+|-- data/                    # datasets (gitignored); data/<ds>/ keeps only the raw files, generated ones go to
+|                            #   data/<ds>/craft/ (features/, prior/, craft_features.json) and data/<ds>/cache/ (kNN graphs)
 |-- saved/                   # checkpoints and per-user metrics (gitignored)
 |-- src/
 |   |-- common/              # ocbasa_aligner.py, prior_fusion.py, trainer.py, ...

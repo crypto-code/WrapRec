@@ -64,7 +64,7 @@ class DRAGON(GeneralRecommender):
         else:
             self.user_graph_dict = np.load(user_graph_path, allow_pickle=True).item()
 
-        mm_adj_file = os.path.join(dataset_path, 'mm_adj_{}{}.pt'.format(
+        mm_adj_file = os.path.join(self.cache_dir(dataset_path), 'mm_adj_{}{}.pt'.format(
             self.knn_k, self.feature_cache_suffix()))
 
         if self.v_feat is not None:
