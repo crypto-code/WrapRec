@@ -444,6 +444,11 @@ def main_align(args):
             mon.fail_job(e)
             continue
         mon.finish_job(_align_row(side), status="✓ ALIGNED")
+        try:  # keep reports/alignment_report.md current after every dataset
+            if write_alignment_report(mon.device_name):
+                mon.report_written(os.path.relpath(ALIGN_REPORT_MD, CUR_DIR))
+        except Exception as e:  # a report problem must not stop the remaining datasets
+            mon.console.print(f"[yellow]alignment report not updated: {e}[/yellow]")
     mon.render_final_summary("🎉 OC-BASA Features and Priors Ready 🎉")
     if write_alignment_report(mon.device_name):
         mon.report_written(os.path.relpath(ALIGN_REPORT_MD, CUR_DIR))

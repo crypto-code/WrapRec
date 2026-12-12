@@ -26,7 +26,7 @@
 #      fp32 when it fits, else CPU LAPACK). The prior alone is scored on
 #      validation once.
 # Datasets whose features and prior are current are skipped (--force redoes them).
-# Report: reports/alignment_report.md (chosen beta and K, beta_k profile, raw vs
+# Report: reports/alignment_report.md, rewritten after every dataset (chosen beta and K, beta_k profile, raw vs
 # OC-BASA probes, prior recipe).
 # Pipeline: run_baseline.sh -> run_alignment.sh (this) -> run_craft.sh
 #           -> run_ablation.sh
