@@ -8,12 +8,16 @@ Started automatically by both run scripts (scripts/start_dashboard.sh); it can a
 
 It is a read-only viewer (python standard library only). Training processes write reports/live/state.json
 (src/utils/live_state.py); this server streams it, together with the stored results in
-reports/benchmark_history.json and the paired tests in reports/<wrapper>_significance.json, to
+the stored results (reports/benchmark_history.json, falling back to reports/<wrapper>_results.json / the report
+tables baseline.md and <wrapper>_results.md), the saved model diagrams (reports/model_graphs.json) and the paired
+tests in reports/<wrapper>_significance.json, to
 scripts/dashboard.html over Server-Sent Events (the page falls back to polling /api/snapshot).
 
 Remote machine: ssh -L 8765:127.0.0.1:8765 <host>, then open http://127.0.0.1:8765.
 """
 import argparse
+import ast
+import glob
 import json
 import os
 import sys
@@ -25,6 +29,8 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPORTS = os.path.join(ROOT, "reports")
+sys.path.insert(0, os.path.join(ROOT, "src", "utils"))
+import results_store  # noqa: E402  (stdlib only, so the dashboard needs neither torch nor the repo's environment)
 METRIC_KEYS = ("recall@10", "recall@20", "recall@50", "ndcg@10", "ndcg@20", "ndcg@50", "precision@20", "map@20")
 
 
@@ -55,6 +61,54 @@ def pid_alive(pid):
         return True
 
 
+def static_wrappers():
+    """{name: {side, doc, modules}} read from src/wrappers/*.py without importing torch: the registered name, ``side``
+    (inherited through base classes) and the docstring. Used to draw a diagram of a cell that was not trained now."""
+    classes = {}
+    for path in glob.glob(os.path.join(ROOT, "src", "wrappers", "*.py")):
+        try:
+            tree = ast.parse(open(path, encoding="utf-8").read())
+        except (OSError, SyntaxError):
+            continue
+        for n in tree.body:
+            if not isinstance(n, ast.ClassDef):
+                continue
+            info = {"bases": [getattr(b, "id", getattr(b, "attr", "")) for b in n.bases], "name": None, "side": None,
+                    "doc": (ast.get_docstring(n) or "").split("\n")[0][:140], "modules": []}
+            for d in n.decorator_list:
+                if isinstance(d, ast.Call) and getattr(d.func, "id", "") == "register_wrapper" and d.args \
+                        and isinstance(d.args[0], ast.Constant):
+                    info["name"] = d.args[0].value
+            for b in n.body:
+                if isinstance(b, ast.Assign) and any(getattr(t, "id", "") == "side" for t in b.targets) \
+                        and isinstance(b.value, ast.Constant):
+                    info["side"] = b.value.value
+                if isinstance(b, ast.FunctionDef) and b.name == "__init__":
+                    for a in ast.walk(b):  # self.<attr> = SomeModule(...): the wrapper's own sub-modules
+                        if isinstance(a, ast.Assign) and isinstance(a.value, ast.Call):
+                            fn = getattr(a.value.func, "id", getattr(a.value.func, "attr", ""))
+                            for t in a.targets:
+                                if isinstance(t, ast.Attribute) and getattr(t.value, "id", "") == "self" \
+                                        and fn[:1].isupper() and fn not in ("Parameter", "TrainSet") and t.attr != "backbone":
+                                    info["modules"].append(t.attr)
+            classes[n.name] = info
+    def side_of(c, depth=0):
+        info = classes.get(c)
+        if not info or depth > 8:
+            return "output"
+        return info["side"] or next((side_of(b, depth + 1) for b in info["bases"] if b in classes), "output")
+    return {i["name"]: {"side": side_of(c), "doc": i["doc"], "modules": sorted(set(i["modules"]))}
+            for c, i in classes.items() if i["name"]}
+
+
+def static_levels(wr, wrappers):
+    """Wrapper stack of a mode as describe_model() would report it (outermost first), without parameter counts."""
+    names = [] if wr == "raw" else wr.split("+")
+    return [{"name": n, "cls": n, "side": wrappers.get(n, {}).get("side", "output"), "params": None,
+             "modules": wrappers.get(n, {}).get("modules", []), "doc": wrappers.get(n, {}).get("doc", "")}
+            for n in reversed(names)]
+
+
 class Snapshot:
     """Everything the page needs in one JSON document; rebuilt only when an input file changed."""
 
@@ -62,11 +116,15 @@ class Snapshot:
         self.live_dir = live_dir
         self.state_path = os.path.join(live_dir, "state.json")
         self.history_path = os.path.join(REPORTS, "benchmark_history.json")
+        self.graphs_path = os.path.join(REPORTS, "model_graphs.json")
         self._lock = threading.Lock()
         self._cache = {}  # wrapper -> (signature, version, doc); one entry per viewed wrapper
 
     def _inputs(self, wrapper):
-        paths = [self.state_path, self.history_path]
+        paths = [self.state_path, self.history_path, self.graphs_path]
+        for mode in {"raw", wrapper or "raw"}:  # the stored results: history, <stem>.json, <stem>.md
+            paths += [os.path.join(REPORTS, results_store.stem(mode) + ext) for ext in (".json", ".md")]
+        paths += sorted(glob.glob(os.path.join(ROOT, "src", "wrappers", "*.py")))
         if wrapper and wrapper != "raw":
             paths.append(os.path.join(REPORTS, f"{wrapper.replace('+', '_')}_significance.json"))
         return paths
@@ -87,20 +145,22 @@ class Snapshot:
 
     def _build(self, state, wr, alive):
         history = read_json(self.history_path, []) or []
-        modes = sorted({r.get("feature_mode", "raw") for r in history})
-        def index(mode):
-            out = {}
-            for r in history:
-                if r.get("feature_mode", "raw") == mode:
-                    out[f"{r['dataset']}/{r['model']}"] = {k: r.get(k) for k in
-                        METRIC_KEYS + ("status", "epochs", "time_taken", "time_sec", "best_valid_r20")}
-            return out
+        files = {os.path.basename(p).rsplit("_results.", 1)[0].replace("_", "+")
+                 for p in glob.glob(os.path.join(REPORTS, "*_results.json")) + glob.glob(os.path.join(REPORTS, "*_results.md"))}
+        modes = sorted({r.get("feature_mode", "raw") for r in history} | {"raw"} | files)
+        fields = METRIC_KEYS + ("status", "epochs", "time_taken", "time_sec", "best_valid_r20")
+
+        def index(mode):  # stored results of a mode: history, then <stem>.json, then the report table
+            return {f"{r['dataset']}/{r['model']}": {k: r.get(k) for k in fields}
+                    for r in results_store.load_results(REPORTS, mode).values()}
         sig = {}
         if wr != "raw":
             raw = read_json(os.path.join(REPORTS, f"{wr.replace('+', '_')}_significance.json"), {}) or {}
             for k, c in raw.items():  # store keys are "Model/dataset"; the page keys cells "dataset/Model"
                 sig[f"{c['dataset']}/{c['model']}"] = {m: c.get(m) for m in ("recall@20", "ndcg@20")}
-        doc = {
+        graphs = {k.split("|")[0]: g for k, g in (read_json(self.graphs_path, {}) or {}).items()
+                  if k.split("|")[1:] == [wr]}  # diagrams of cells built before (real parameter counts)
+        return {
             "state": state,
             "wrapper": wr,
             "alive": alive,
@@ -108,9 +168,9 @@ class Snapshot:
             "baseline": index("raw"),
             "results": index(wr) if wr != "raw" else {},
             "significance": sig,
+            "graphs": graphs,
+            "static_levels": static_levels(wr, static_wrappers()),  # fallback structure for cells never built here
         }
-        # the finished cells of the running session carry full records; stored history covers earlier runs
-        return doc
 
 
 def make_handler(snapshot, live_dir):

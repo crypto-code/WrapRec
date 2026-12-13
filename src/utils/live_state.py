@@ -13,7 +13,9 @@ import json
 import os
 import time
 
-DEFAULT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'reports', 'live')
+REPORTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'reports')
+DEFAULT_DIR = os.path.join(REPORTS_DIR, 'live')
+GRAPHS_FILE = os.path.join(REPORTS_DIR, 'model_graphs.json')  # kept (unlike reports/live): diagrams of cells already run
 
 
 def live_dir():
@@ -61,6 +63,24 @@ def describe_model(model):
                      'features': {k: v for k, v in feats.items() if v is not None}},
         'total_params': _count(model.parameters()),
     }
+
+
+def remember_graph(dataset, model, tag, graph, path=GRAPHS_FILE):
+    """Persist one cell's model diagram under ``"<dataset>/<model>|<tag>"`` so the dashboard can show it later, when
+    the cell is skipped because its result is already stored. Best effort: never fails training."""
+    try:
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                store = json.load(f)
+        except (OSError, ValueError):
+            store = {}
+        store[f'{dataset}/{model}|{tag}'] = graph
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(store, f, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 class LiveState:
@@ -126,10 +146,12 @@ class LiveState:
     def set_model(self, model):
         if self.s.get('current') is None:
             return
+        c = self.s['current']
         try:
-            self.s['current']['graph'] = describe_model(model)
+            c['graph'] = describe_model(model)
+            remember_graph(c['dataset'], c['model'], self.s.get('wrapper') or 'raw', c['graph'])
         except Exception as e:  # the diagram must never break training
-            self.s['current']['graph'] = {'error': f'{type(e).__name__}: {e}'}
+            c['graph'] = {'error': f'{type(e).__name__}: {e}'}
         self.write(force=True)
 
     def batch(self, epoch, batch_idx, total_batches, loss):

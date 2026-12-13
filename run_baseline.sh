@@ -7,14 +7,14 @@
 # ./run_improved.sh trains the same models, with the same hyperparameters (read
 # via --print-args below), wrapped by a wrapper from src/wrappers/.
 #
-# The 84 raw baseline records (21 models x 4 datasets) shipped in
-# reports/benchmark_history.json are complete: a cell is skipped when its history
-# record AND its saved/<M>-<ds>-raw-best.pth checkpoint exist. The checkpoints
-# are not part of the repository, so cells without one are retrained
-# (--force_retrain re-runs everything); copy the *-raw-best.pth files into saved/
-# to reuse the shipped baseline.
+# With no -m / -d it covers ALL models on ALL datasets. A cell whose result is already
+# stored is skipped, never retrained: results are looked up in reports/benchmark_history.json,
+# then in the report's own table (reports/baseline.md), so the 84 shipped baseline records
+# (21 models x 4 datasets) need no checkpoints. --force_retrain re-runs everything.
+# The live dashboard shows the stored results and model diagrams even when every cell is skipped.
 #
 # Usage Examples:
+#   ./run_baseline.sh                         # all models x all datasets (stored cells are skipped)
 #   ./run_baseline.sh -m FREEDOM -d sports
 #   ./run_baseline.sh -m "FREEDOM BM3" -d sports
 #   ./run_baseline.sh -m FREEDOM -d "sports baby clothing elec"
@@ -54,8 +54,8 @@ ALL_MODELS="BPR LightGCN LayerGCN SELFCFED_LGN ItemKNNCBF VBPR GRCN MGCN MSCA MV
 ALL_DATASETS="baby clothing sports elec"
 
 # Defaults
-MODELS="FREEDOM"
-DATASETS="sports"
+MODELS="$ALL_MODELS"      # default: everything (-m / -d narrow it down)
+DATASETS="$ALL_DATASETS"
 EPOCHS=1000
 STOPPING_STEP=15
 BATCH_SIZE=2048
@@ -298,8 +298,9 @@ while [[ $# -gt 0 ]]; do
             echo "  --all-multimodal     Run all 17 Multimodal models (efficiency-ordered)"
             echo "  --all-cf             Run all 4 ID-only Collaborative Filtering baselines"
             echo "  --all-datasets       Run across all 4 datasets (baby clothing sports elec)"
-            echo "  -m, --models STR     Specific model(s) (e.g. 'FREEDOM', 'BM3', 'all', 'multimodal', 'cf')"
-            echo "  -d, --datasets STR   Specific dataset(s) (e.g. 'sports', 'baby', 'all')"
+            echo "  -m, --models STR     Specific model(s) (e.g. 'FREEDOM', 'BM3', 'all', 'multimodal', 'cf'); default: all"
+            echo "  -d, --datasets STR   Specific dataset(s) (e.g. 'sports', 'baby', 'all'); default: all"
+            echo "  Cells with a stored result (benchmark_history.json / baseline.md) are skipped, not retrained"
             echo "  --no-dashboard       Do not start the live web dashboard (default: http://127.0.0.1:8765, --dashboard-port N)"
             echo "                       After the runs it stays up until q / Ctrl-C (--keep-dashboard: also without a terminal)"
             echo "  --force_retrain      Ignore existing checkpoints and restart from epoch 0"

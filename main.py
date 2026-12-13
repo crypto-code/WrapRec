@@ -26,6 +26,7 @@ if SRC_DIR not in sys.path:
 
 from utils.quick_start import quick_start
 from utils.ui_monitor import TrainingStudioMonitor
+from utils.results_store import load_results, is_done
 from wrappers import WrapperNotSupported
 
 ALL_DATASETS = ['baby', 'sports', 'clothing', 'elec']
@@ -192,33 +193,19 @@ def main():
     if args.report_file:
         report_paths[mode_tag].append(args.report_file)
 
-    # Load benchmark history to detect already completed runs
-    history_file = os.path.join(CUR_DIR, 'reports', 'benchmark_history.json')
-    history_map = {}
-    if os.path.exists(history_file):
-        try:
-            with open(history_file, 'r', encoding='utf-8') as f:
-                recs = json.load(f)
-                for r in recs:
-                    history_map[(r['dataset'].lower(), r['model'].lower(),
-                                 r.get('feature_mode', 'raw').lower())] = r
-        except Exception:
-            pass
+    # Stored results (benchmark_history.json -> <wrapper>_results.json -> the report's own table) mean a cell is
+    # already done: it is not retrained (--force_retrain does that), its result is just carried into the reports.
+    stored = load_results(os.path.join(CUR_DIR, 'reports'), mode_tag)
 
     # Sequential Queue Execution
     failed_jobs = []
     for dataset_name, model_name in queue:
-        best_ckpt = os.path.join(CUR_DIR, args.checkpoint_dir, f"{model_name}-{dataset_name}-{mode_tag}-best.pth")
-        hist_rec = history_map.get((dataset_name.lower(), model_name.lower(), mode_tag))
-        is_completed = (
-            hist_rec is not None and
-            hist_rec.get('status') in ['✓ CONVERGED', '✓ COMPLETED'] and
-            float(hist_rec.get('recall@20', 0.0)) > 0.0 and
-            os.path.exists(best_ckpt)
-        )
+        hist_rec = stored.get((dataset_name.lower(), model_name.lower()))
+        is_completed = is_done(hist_rec)
 
         if is_completed and not args.force_retrain:
-            monitor.console.print(f"\n[bold green]⏭ Skipping {model_name} on {dataset_name} ({mode_tag}): Already completed.[/bold green]")
+            src = {'history': 'benchmark_history.json', 'json': 'results json', 'report': 'report table'}.get(hist_rec.get('_source'), 'stored')
+            monitor.console.print(f"\n[bold green]⏭ Skipping {model_name} on {dataset_name} ({mode_tag}): result already stored ({src}); --force_retrain to redo.[/bold green]")
             monitor.render_single_job_result(hist_rec)
             monitor.results_ledger.append(hist_rec)
             if live:

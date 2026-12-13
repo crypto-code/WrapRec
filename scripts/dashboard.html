@@ -163,7 +163,7 @@ const view = { wrapper: null, cell: null, ds: null, extra: {} };  // extra: fetc
 function recFor(key) {  // the wrapper-side record of a cell: finished-this-session beats stored history
   const c = snap.state.cells?.[key];
   if (c && c.record && snap.wrapper === snap.state.wrapper) return c.record;
-  return snap.results[key] || null;
+  return (snap.wrapper === "raw" ? snap.baseline[key] : snap.results[key]) || null;
 }
 function verdict(key, metric) {
   const s = snap.significance[key]?.[metric];
@@ -175,8 +175,8 @@ const isDone = st => /CONVERGED|COMPLETED/.test(st || "");
 function queueItems() {
   const q = (snap.state.queue || []).slice();
   const known = new Set(q.map(x => x.key));
-  if (snap.wrapper !== snap.state.wrapper) {  // viewing another wrapper's stored results: list its cells
-    for (const k of Object.keys(snap.results)) if (!known.has(k)) q.push({ key: k, dataset: k.split("/")[0], model: k.split("/")[1], status: "done", stored: true });
+  if (snap.wrapper !== snap.state.wrapper || !q.length) {  // another wrapper's stored results, or no run yet: list the stored cells
+    for (const k of Object.keys(snap.wrapper === "raw" ? snap.baseline : snap.results)) if (!known.has(k)) q.push({ key: k, dataset: k.split("/")[0], model: k.split("/")[1], status: "done", stored: true });
   }
   return q;
 }
@@ -199,7 +199,7 @@ function renderQueue() {
   const q = queueItems(), done = q.filter(x => ["done", "failed", "skipped"].includes(x.status)).length;
   const byDs = {};
   q.forEach(x => (byDs[x.dataset] = byDs[x.dataset] || []).push(x));
-  const run = snap.state.wrapper !== "raw" || view.wrapper;
+  const run = snap.wrapper !== "raw";
   let h = `<h2><span>Queue</span><span>${done}/${q.length}</span></h2><div class="bar"><i style="width:${q.length ? 100 * done / q.length : 0}%"></i></div>`;
   for (const ds of Object.keys(byDs)) {
     h += `<div class="q-ds">${esc(ds)}</div><div class="q-grp">`;
@@ -222,21 +222,43 @@ function renderQueue() {
 
 // ------------------------------------------------------------------ now card
 function current() { return snap.state.current; }
-function inspected() {  // {key, model, dataset, curve, graph, live}
+function synthGraph(key) {  // structure only (no parameter counts): the wrapper stack read from src/wrappers + the backbone's name
+  return { levels: snap.static_levels || [], backbone: { name: key.split("/")[1], params: null, features: {} }, total_params: null, static: true };
+}
+function defaultCell() {  // nothing training and nothing picked: show the last finished cell (else the first queued / stored one)
+  const fin = Object.entries(snap.state.cells || {}).sort((a, b) => b[1].finished - a[1].finished)[0];
+  return fin?.[0] || (snap.state.queue || [])[0]?.key || Object.keys(snap.results)[0] || Object.keys(snap.baseline)[0] || null;
+}
+function inspected() {  // {key, model, dataset, curve, graph, live, auto}
   const c = current();
-  if (!view.cell || (c && view.cell === c.key)) return c ? { ...c, live: true } : null;
-  const x = view.extra[view.cell + "|" + snap.wrapper];
-  const [dataset, model] = view.cell.split("/");
-  return { key: view.cell, dataset, model, curve: x?.curve || [], graph: x?.graph || null, live: false, loading: !x };
+  if (c && (!view.cell || view.cell === c.key)) return { ...c, live: true };
+  const key = view.cell || defaultCell();
+  if (!key) return null;
+  const x = view.extra[key + "|" + snap.wrapper];
+  const [dataset, model] = key.split("/");
+  // graph: the one saved when this cell was trained (real parameter counts), else rebuilt from the wrapper sources
+  return { key, dataset, model, curve: x?.curve || [], graph: x?.graph || snap.graphs?.[key] || synthGraph(key), live: false, auto: !view.cell };
+}
+function storedCard() {  // the inspected cell's stored result (a skipped cell never trains, so this is all there is)
+  const v = inspected(); if (!v || v.live) return "";
+  const r = recFor(v.key), b = snap.baseline[v.key], wrapped = snap.wrapper !== "raw";
+  if (!r) return `<div class="mut" style="margin-top:8px">${esc(v.model)} on ${esc(v.dataset)}: no stored result yet.</div>`;
+  const rel = (k) => wrapped && b && b[k] ? (r[k] - b[k]) / b[k] : null;
+  const kpi = (l, k) => `<div class="kpi"><div class="l">${l}</div><div class="v">${f4(r[k])}</div><div class="s">${rel(k) != null ? `<span class="${rel(k) >= 0 ? "good" : "bad"}">${rel(k) >= 0 ? "▲" : "▼"} ${pct(rel(k)).slice(1)}</span> vs baseline ${f4(b[k])}` : ""}</div></div>`;
+  return `<div class="title" style="margin-top:10px"><span>${esc(v.model)}</span><span class="mut">on</span><span>${esc(v.dataset)}</span>
+    <span class="chip ${wrapped ? "wrap" : "raw"}">${wrapped ? esc(snap.wrapper) : "raw backbone"}</span><span class="mut">stored result</span></div>
+    <div class="now">${kpi("test R@20", "recall@20")}${kpi("test N@20", "ndcg@20")}
+      <div class="kpi"><div class="l">epochs</div><div class="v">${esc(r.epochs || "-")}</div><div class="s">${esc(r.status || "")}</div></div>
+      <div class="kpi"><div class="l">train time</div><div class="v">${esc(r.time_taken || "-")}</div><div class="s"></div></div></div>`;
 }
 function renderNow() {
   const st = snap.state, c = current();
   let h = "";
   const stalled = c && !snap.alive;
-  if (!st.session) h = '<div class="empty">Waiting for a run...<br>Start <code>./run_baseline.sh</code> or <code>./run_improved.sh --wrapper trivial</code>.</div>';
+  if (!st.session) h = `<div class="empty" style="padding:14px">${inspected() ? "No run in progress. Showing stored results." : "Waiting for a run..."}<br>Start <code>./run_baseline.sh</code> or <code>./run_improved.sh --wrapper trivial</code>.</div>` + storedCard();
   else if (!c) {
     const nPend = (st.queue || []).filter(x => x.status === "pending").length;
-    h = `<h2><span>Now training</span></h2><div class="banner">${st.finished ? "✓ Run finished." : nPend ? "Between cells... the next one starts shortly." : "Idle."}${snap.alive ? "" : ' <span class="mut">(training process is not running)</span>'}</div>`;
+    h = `<h2><span>Now training</span></h2><div class="banner">${st.finished ? "✓ Run finished." : nPend ? "Between cells... the next one starts shortly." : "Idle."}${snap.alive ? "" : ' <span class="mut">(training process is not running)</span>'}</div>` + storedCard();
   } else {
     const done = Math.max(0, c.epoch - 1) + (c.total_batches ? c.batch / c.total_batches : 0);
     const el = (snap.server_time - c.started);
@@ -264,7 +286,7 @@ function renderNow() {
 function diagram() {
   const v = inspected(), g = v?.graph;
   if (!v) return { html: '<div class="empty">The model diagram appears when a cell starts.</div>', loss: "" };
-  if (!g || g.error) return { html: `<div class="empty">${v.loading ? "loading..." : g ? esc(g.error) : "building model..."}</div>`, loss: "" };
+  if (!g || g.error) return { html: `<div class="empty">${g ? esc(g.error) : "building model..."}</div>`, loss: "" };
   const run = v.live && snap.alive;
   const lv = g.levels.slice();  // outermost first
   const inputs = lv.filter(l => l.side !== "output");  // data -> outermost ... innermost -> backbone
@@ -303,16 +325,16 @@ function diagram() {
   });
   s += "</svg>";
   const last = v.curve?.length ? v.curve[v.curve.length - 1].loss : null;
-  const tr = g.levels.reduce((a, l) => a + l.params, 0);
+  const tr = g.levels.reduce((a, l) => a + (l.params || 0), 0);
   const loss = `<span>Loss = ${last && last.length > 1 ? last.map((x, i) => `<span class="chip">term ${i + 1}: ${x.toFixed(4)}</span>`).join(" + ") : last ? `<span class="chip">${last[0].toFixed(4)}</span>` : "backbone loss" + (g.levels.length ? " + wrapper terms" : "")}</span>
-    <span class="mut">· ${nfmt(g.total_params)} params total (wrapper ${nfmt(tr)})</span>
+    <span class="mut">${g.total_params != null ? `· ${nfmt(g.total_params)} params total${g.levels.length ? ` (wrapper ${nfmt(tr)})` : ""}` : "· structure only: parameter counts are saved the first time the model is built"}</span>
     ${g.levels.slice().reverse().map(l => `<div style="flex-basis:100%;font-size:12px"><b>${esc(l.name)}</b> <span class="mut">${esc(l.side)}</span> - ${esc(l.doc)}</div>`).join("")}`;
   return { html: s, loss };
 }
 function renderDiagram() {
   const d = diagram(), v = inspected();
   put("diagram", d.html); put("lossrow", d.loss);
-  $("#viewing").textContent = v ? (v.live ? "live: " : "inspecting: ") + v.model + " / " + v.dataset : "";
+  $("#viewing").textContent = v ? (v.live ? "live: " : v.auto ? "last result: " : "inspecting: ") + v.model + " / " + v.dataset : "";
 }
 
 // ------------------------------------------------------------------ curves (hand-rolled SVG with a hover layer)
@@ -351,7 +373,7 @@ function renderCharts() {
   const v = inspected(), curve = v?.curve || [];
   const root = getComputedStyle(document.documentElement);
   const cw = css("--wrap"), cv = css("--valid"), cb = css("--base"), cl = css("--loss");
-  const run = snap.state.wrapper !== "raw" || view.wrapper;
+  const run = snap.wrapper !== "raw";
   const base = v ? snap.baseline[v.key] : null;
   const bc = v ? view.extra[v.key + "|raw"] : null;  // per-epoch baseline curve, when this repo has recorded one
   const best = curve.length ? curve.reduce((a, b) => (b.valid > a.valid ? b : a)).epoch : null;
@@ -360,12 +382,12 @@ function renderCharts() {
   const refs = [];
   if (run && bc && bc.curve?.length) sA.push({ name: "baseline test R@20 (per epoch)", color: cb, w: 1.5, dash: true, pts: bc.curve.map(c => ({ x: c.epoch, y: c.test_r20 })) });
   else if (run && base) refs.push({ y: base["recall@20"], color: cb, label: "baseline " + f4(base["recall@20"]) });
-  lineChart("chartA", sA, { label: "Recall@20 per epoch", fmt: y => y.toFixed(3), refs, empty: v ? "no epochs yet" : "no cell running" });
+  lineChart("chartA", sA, { label: "Recall@20 per epoch", fmt: y => y.toFixed(3), refs, empty: v && !v.live ? "no curve recorded (stored result: the cell was not trained in this session)" : v ? "no epochs yet" : "no cell running" });
   put("legA", sA.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") + (refs.length ? `<span><i style="background:${cb}"></i>baseline (stored, final)</span>` : "") + (best ? '<span>○ best epoch</span>' : ""));
   const nparts = curve.length ? Math.max(...curve.map(c => c.loss.length)) : 0;
   const sB = [{ name: nparts > 1 ? "total loss" : "train loss", color: cl, pts: curve.map(c => ({ x: c.epoch, y: c.loss.reduce((a, b) => a + b, 0) })) }];
   if (nparts > 1) { const pal = [cw, cv, cb, "#e87ba4"]; for (let i = 0; i < Math.min(nparts, 4); i++) sB.push({ name: "term " + (i + 1), color: pal[i], w: 1.2, dash: true, pts: curve.map(c => ({ x: c.epoch, y: c.loss[i] })) }); }
-  lineChart("chartB", sB, { label: "training loss per epoch", fmt: y => y.toFixed(3), empty: "no epochs yet" });
+  lineChart("chartB", sB, { label: "training loss per epoch", fmt: y => y.toFixed(3), empty: v && !v.live ? "no curve recorded" : "no epochs yet" });
   put("legB", sB.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join(""));
 }
 // hover: nearest epoch, all series at once

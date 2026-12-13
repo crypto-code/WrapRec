@@ -17,6 +17,8 @@ from rich import box
 from rich.panel import Panel
 from rich.text import Text
 
+from utils.results_store import load_results, save_mode_json
+
 # ---------------------------------------------------------------------------
 # HTML report styling shared by every report in reports/ (GitHub renders inline styles)
 # ---------------------------------------------------------------------------
@@ -746,6 +748,12 @@ class TrainingStudioMonitor:
                     r.get("feature_mode", "raw").lower(),
                 )
             ] = r
+        # results that exist only in a report / <wrapper>_results.json (history lost or never written) are carried
+        # over too: the reports are rewritten from this set, so they must not shrink to the cells run just now
+        reports_dir = os.path.dirname(os.path.abspath(first_paths[0]))
+        for mode in set(mode_paths) | {"raw"}:
+            for (ds, model), r in load_results(reports_dir, mode).items():
+                seen.setdefault((ds, model, mode), r)
         for r in self.results_ledger:
             seen[
                 (
@@ -755,7 +763,7 @@ class TrainingStudioMonitor:
                 )
             ] = r
 
-        all_records = list(seen.values())
+        all_records = [{k: v for k, v in r.items() if not k.startswith("_")} for r in seen.values()]
         for r in all_records:
             r.setdefault("feature_mode", "raw")
         try:
@@ -769,6 +777,10 @@ class TrainingStudioMonitor:
             content = render_benchmark_markdown(all_records, mode, self.device_name)
             if content is None:
                 continue
+            try:  # <wrapper>_results.json next to its report: a second copy that can restore the results
+                save_mode_json(os.path.dirname(os.path.abspath(first_paths[0])), mode, all_records)
+            except OSError:
+                pass
             for p in paths:
                 os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
                 with open(p, "w", encoding="utf-8") as f:

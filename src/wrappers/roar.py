@@ -70,6 +70,7 @@ class UserDelta(nn.Module):
 
 @register_wrapper('roar')
 class RoarWrapper(GeneralRecommenderWrapper):
+    """ROAR: content encoder + feature injector + pseudo-user encoder + residual scorer around the backbone, trained jointly with it by one custom loss."""
     standalone = True
     side = 'both'
 

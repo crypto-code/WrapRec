@@ -5,9 +5,13 @@
 # but every backbone is wrapped by a wrapper from src/wrappers/ and trained from
 # scratch as one model (same trainer, same evaluation protocol).
 # Checkpoints: saved/<M>-<ds>-<wrapper>-best.pth; results: reports/<wrapper>_results.md
-# (same layout as reports/baseline.md, plus a "<wrapper> vs Baseline" section).
+# (same layout as reports/baseline.md, plus a "<wrapper> vs Baseline" section) and
+# reports/<wrapper>_results.json. With no -m / -d it covers ALL models on ALL datasets (cells a
+# wrapper does not support are SKIPPED). A cell whose result is already stored (benchmark_history.json,
+# <wrapper>_results.json or <wrapper>_results.md) is not retrained; --force_retrain redoes it.
 #
 # Usage Examples:
+#   ./run_improved.sh --wrapper adapter                       # all models x all datasets
 #   ./run_improved.sh --wrapper trivial -m VBPR -d baby       # parity check: must equal the baseline
 #   ./run_improved.sh --wrapper adapter -m "MGCN FREEDOM" -d baby
 #   ./run_improved.sh --wrapper adapter+distill --all-multimodal -d baby   # stack: adapter inside, distill outside
@@ -33,9 +37,10 @@ else PYTHON="python3"; fi
 
 ALL_CF_MODELS="BPR LightGCN LayerGCN SELFCFED_LGN"
 ALL_MULTIMODAL_MODELS="ItemKNNCBF VBPR GRCN MGCN MSCA MVGAE SLMRec SMORE MMGCN FREEDOM PGL DualGNN BM3 LGMRec DRAGON MMGCF LATTICE"
+ALL_MODELS="$ALL_CF_MODELS $ALL_MULTIMODAL_MODELS"
 ALL_DATASETS="baby clothing sports elec"
 
-WRAPPER=""; MODELS="FREEDOM"; DATASETS="sports"
+WRAPPER=""; MODELS="$ALL_MODELS"; DATASETS="$ALL_DATASETS"   # default: everything (-m / -d narrow it down)
 EPOCHS=1000; STOPPING_STEP=15; BATCH_SIZE=2048; LR=0.001
 EXTRA_ARGS=()
 DASHBOARD=1
@@ -47,7 +52,8 @@ while [[ $# -gt 0 ]]; do
         --dashboard-port) DASHBOARD_PORT="$2"; shift 2 ;;
         --keep-dashboard) DASH_KEEP=1; shift ;;
         -w|--wrapper) WRAPPER="$2"; shift 2 ;;
-        --all-multimodal|--all-models) MODELS="$ALL_MULTIMODAL_MODELS"; shift ;;
+        --all-models) MODELS="$ALL_MODELS"; shift ;;
+        --all-multimodal) MODELS="$ALL_MULTIMODAL_MODELS"; shift ;;
         --all-cf) MODELS="$ALL_CF_MODELS"; shift ;;
         --all-datasets) DATASETS="$ALL_DATASETS"; shift ;;
         -m|--model|--models) MODELS="$2"; shift 2 ;;
@@ -59,8 +65,8 @@ while [[ $# -gt 0 ]]; do
         --cfg)  # --cfg k=v [k=v ...]: everything up to the next flag
             EXTRA_ARGS+=(--cfg); shift
             while [[ $# -gt 0 && "$1" != -* ]]; do EXTRA_ARGS+=("$1"); shift; done ;;
-        -h|--help) sed -n 2,18p "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-            echo "Options: --wrapper NAME  -m MODELS  -d DATASETS  --all-multimodal  --all-cf  --all-datasets"
+        -h|--help) sed -n 2,21p "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            echo "Options: --wrapper NAME  -m MODELS|all|multimodal|cf  -d DATASETS|all  --all-models  --all-multimodal  --all-cf  --all-datasets"
             echo "         -e EPOCHS  -s PATIENCE  -b BATCH  --lr LR  --cfg k=v ...  --force_retrain  --no_save_latest  --no-dashboard  --dashboard-port N  --keep-dashboard"
             echo "Wrappers: $("$PYTHON" -c "import sys; sys.path.insert(0, '$SCRIPT_DIR/src'); from wrappers import available_wrappers as a; print(' '.join(a()))")"
             exit 0 ;;
@@ -69,7 +75,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [ -z "$WRAPPER" ]; then echo "run_improved.sh: --wrapper NAME is required (e.g. --wrapper adapter)" >&2; exit 2; fi
-case "${MODELS,,}" in all|multimodal) MODELS="$ALL_MULTIMODAL_MODELS" ;; cf) MODELS="$ALL_CF_MODELS" ;; esac
+case "${MODELS,,}" in all) MODELS="$ALL_MODELS" ;; multimodal) MODELS="$ALL_MULTIMODAL_MODELS" ;; cf) MODELS="$ALL_CF_MODELS" ;; esac
 if [ "${DATASETS,,}" = "all" ]; then DATASETS="$ALL_DATASETS"; fi
 
 echo "=================================================================="
