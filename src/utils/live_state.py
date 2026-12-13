@@ -22,6 +22,12 @@ def live_dir():
     return os.environ.get('CRAFT_LIVE_DIR') or DEFAULT_DIR
 
 
+def curves_dir(directory):
+    """Per-epoch curves of finished cells. Shared by every run (run_*.sh gives each run its own state dir but one
+    curves dir via CRAFT_CURVES_DIR) and kept between launches."""
+    return os.environ.get('CRAFT_CURVES_DIR') or os.path.join(directory, 'curves')
+
+
 def _count(params):
     seen, n = set(), 0
     for p in params:
@@ -86,7 +92,8 @@ def remember_graph(dataset, model, tag, graph, path=GRAPHS_FILE):
 class LiveState:
     def __init__(self, wrapper, queue, device_name='', directory=None):
         self.dir = directory or live_dir()
-        os.makedirs(os.path.join(self.dir, 'curves'), exist_ok=True)
+        self.curves = curves_dir(self.dir)
+        os.makedirs(self.curves, exist_ok=True)
         self.path = os.path.join(self.dir, 'state.json')
         session = os.environ.get('CRAFT_SESSION') or time.strftime('%Y%m%d-%H%M%S')
         env_queue = [c for c in os.environ.get('CRAFT_QUEUE', '').split(',') if '/' in c]
@@ -191,7 +198,7 @@ class LiveState:
         self._set_queue_status(key, kind)
         if kind == 'done' and c.get('curve'):
             tag = (self.s.get('wrapper') or 'raw')
-            path = os.path.join(self.dir, 'curves', f"{record['model']}-{record['dataset']}-{tag}.json")
+            path = os.path.join(self.curves, f"{record['model']}-{record['dataset']}-{tag}.json")
             try:
                 with open(path, 'w', encoding='utf-8') as f:
                     json.dump({'curve': c['curve'], 'graph': c.get('graph')}, f)

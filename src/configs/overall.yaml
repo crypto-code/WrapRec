@@ -9,7 +9,7 @@ inter_splitting_label: 'x_label'
 filter_out_cod_start_users: True
 is_multimodal_model: True
 
-checkpoint_dir: 'saved'
+checkpoint_dir: 'saved'   # root; weights go to <root>/baseline/ (raw) or <root>/<wrapper>/
 save_recommended_topk: True
 recommend_topk: 'recommend_topk/'
 

@@ -5,8 +5,9 @@ CRAFT-MMRec live dashboard: one page showing what ./run_baseline.sh / ./run_impr
 
 Started automatically by both run scripts (scripts/start_dashboard.sh); it can also run on its own:
     python scripts/dashboard.py [--port 8765] [--host 127.0.0.1] [--live_dir reports/live]
+(--port is the first port tried; a busy one is skipped and the next is used, until one is free)
 
-It is a read-only viewer (python standard library only). Training processes write reports/live/state.json
+It is a read-only viewer (python standard library only). Training processes write <live_dir>/state.json
 (src/utils/live_state.py); this server streams it, together with the stored results in
 the stored results (reports/benchmark_history.json, falling back to reports/<wrapper>_results.json / the report
 tables baseline.md and <wrapper>_results.md), the saved model diagrams (reports/model_graphs.json) and the paired
@@ -173,7 +174,7 @@ class Snapshot:
         }
 
 
-def make_handler(snapshot, live_dir):
+def make_handler(snapshot, curves_dir):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -214,7 +215,7 @@ def make_handler(snapshot, live_dir):
                     name = "-".join((q.get(k) or [""])[0] for k in ("model", "dataset", "tag"))
                     if "/" in name or ".." in name:
                         return self._json({"error": "bad name"}, 400)
-                    self._json(read_json(os.path.join(live_dir, "curves", name + ".json"), {"curve": []}))
+                    self._json(read_json(os.path.join(curves_dir, name + ".json"), {"curve": []}))
                 elif url.path == "/events":
                     self._events(wrapper)
                 else:
@@ -252,21 +253,22 @@ def serve(args):
     import shutil
 
     os.makedirs(args.live_dir, exist_ok=True)
-    handler = make_handler(Snapshot(args.live_dir), args.live_dir)
+    curves = args.curves_dir or os.environ.get("CRAFT_CURVES_DIR") or os.path.join(args.live_dir, "curves")
+    handler = make_handler(Snapshot(args.live_dir), curves)
     server = None
-    for port in range(args.port, args.port + 10):  # a busy port is not fatal: use the next free one
+    for port in range(args.port, 65536):  # a busy port is not fatal: keep incrementing until one is free
         try:
             server = ThreadingHTTPServer((args.host, port), handler)
             break
         except OSError:
             continue
     if server is None:
-        sys.exit(f"no free port in {args.port}-{args.port + 9}")
+        sys.exit(f"no free port from {args.port} up")
     server.daemon_threads = True
     port = server.server_address[1]
     with open(os.path.join(args.live_dir, "dashboard.pid"), "w") as f:  # read by scripts/start_dashboard.sh
         f.write(f"{os.getpid()} {port}")
-    print(f"CRAFT-MMRec dashboard on http://{args.host}:{port}  (live dir: {args.live_dir})", flush=True)
+    print(f"CRAFT-MMRec dashboard on http://{args.host}:{port}  (state: {args.live_dir})", flush=True)
 
     def stop(*_):
         raise SystemExit(0)
@@ -290,7 +292,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--live_dir", default=os.path.join(REPORTS, "live"))
+    ap.add_argument("--live_dir", default=os.path.join(REPORTS, "live"), help="this run's state folder (state.json)")
+    ap.add_argument("--curves_dir", default="", help="saved curves (default: $CRAFT_CURVES_DIR or <live_dir>/curves)")
     ap.add_argument("--parent_pid", type=int, default=0, help="exit when this process (the run script) is gone")
     ap.add_argument("--clean_on_exit", action="store_true", help="delete the live dir when the server stops")
     serve(ap.parse_args())

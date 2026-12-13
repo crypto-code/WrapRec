@@ -16,6 +16,7 @@ from logging import getLogger
 
 from utils.utils import early_stopping, dict2str
 from utils.topk_evaluator import TopKEvaluator
+from utils.results_store import ckpt_file
 
 
 class AbstractTrainer(object):
@@ -339,18 +340,15 @@ class Trainer(AbstractTrainer):
             save_dir = os.path.join(base_dir, ckpt_dir)
         else:
             save_dir = ckpt_dir
-        os.makedirs(save_dir, exist_ok=True)
 
         model_name = self.config["model"]
         dataset_name = self.config["dataset"]
         mode_tag = self.config["feature_tag"] or "raw"
 
-        best_ckpt_file = os.path.join(
-            save_dir, f"{model_name}-{dataset_name}-{mode_tag}-best.pth"
-        )
-        latest_ckpt_file = os.path.join(
-            save_dir, f"{model_name}-{dataset_name}-{mode_tag}-latest.pth"
-        )
+        # <save_dir>/baseline/ for the raw backbones, <save_dir>/<wrapper>/ for a wrapper (see utils.results_store)
+        best_ckpt_file = ckpt_file(save_dir, model_name, dataset_name, mode_tag, "best")
+        latest_ckpt_file = ckpt_file(save_dir, model_name, dataset_name, mode_tag, "latest")
+        os.makedirs(os.path.dirname(best_ckpt_file), exist_ok=True)
 
         def drop_latest():
             # <M>-<ds>-<tag>-latest.pth is only a mid-run resume point: once the run has finished

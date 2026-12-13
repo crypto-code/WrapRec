@@ -3,8 +3,8 @@
 """
 CRAFT-MMRec: paired significance of a wrapper against the baseline.
 
-For every (model, dataset) cell with both checkpoints `saved/<M>-<ds>-raw-best.pth` and
-`saved/<M>-<ds>-<wrapper>-best.pth`, each is reloaded with the exact config stored in it and scored once
+For every (model, dataset) cell with both checkpoints `saved/baseline/<M>-<ds>-raw-best.pth` and
+`saved/<wrapper>/<M>-<ds>-<wrapper>-best.pth`, each is reloaded with the exact config stored in it and scored once
 (per-user Recall/NDCG@{10,20,50} cached in saved/per_user/, refreshed when the checkpoint is newer).
 Per cell and for Recall@20 and NDCG@20: paired Wilcoxon signed-rank (two-sided), paired t (CLT z), paired
 bootstrap 95% CI of the mean / relative difference and exact McNemar on Hit@20; Holm correction across all
@@ -33,6 +33,7 @@ for _p in (os.path.join(CUR_DIR, "src"), CUR_DIR):
         sys.path.insert(0, _p)
 
 from utils.ui_monitor import html_table, report_header, delta_cell, H, C, COLORS, GROUP_BG  # noqa: E402
+from utils.results_store import ckpt_file, ckpt_subdir, find_ckpt  # noqa: E402
 
 ALL_DATASETS = ["baby", "clothing", "sports", "elec"]
 TOPKS = (10, 20, 50)
@@ -45,7 +46,9 @@ ALPHA = 0.05
 # Per-user metric dumps
 # ---------------------------------------------------------------------------
 def ckpt_path(ckpt_dir, model, dataset, tag):
-    return os.path.join(ckpt_dir, f"{model}-{dataset}-{tag}-best.pth")
+    """saved/baseline/<M>-<ds>-raw-best.pth or saved/<wrapper>/<M>-<ds>-<wrapper>-best.pth (the old flat layout
+    is still found); the subfolder path when neither exists."""
+    return find_ckpt(ckpt_dir, model, dataset, tag) or ckpt_file(ckpt_dir, model, dataset, tag)
 
 
 def per_user_metrics(topk_index, pos_items, pos_len):
@@ -507,8 +510,9 @@ def main(argv=None):
     models = [m for s in args.models for m in s.split(",")]
     dss = [d for s in args.datasets for d in s.split(",")]
     if [m.lower() for m in models] == ["all"]:  # every model that has a wrapper checkpoint
-        models = sorted({os.path.basename(p).split("-")[0] for p in os.listdir(args.checkpoint_dir)
-                         if p.endswith(f"-{wrapper}-best.pth")})
+        folder = os.path.join(args.checkpoint_dir, ckpt_subdir(wrapper))
+        names = [p for d in (folder, args.checkpoint_dir) if os.path.isdir(d) for p in os.listdir(d)]
+        models = sorted({p.split("-")[0] for p in names if p.endswith(f"-{wrapper}-best.pth")})
     if [d.lower() for d in dss] == ["all"]:
         dss = ALL_DATASETS
     cells = [(m, d) for d in dss for m in models]

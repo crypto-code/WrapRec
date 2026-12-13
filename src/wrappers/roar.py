@@ -19,7 +19,7 @@ Wrapper parameters train in their own optimiser group (``wrapper_lr`` 2e-3, ``wr
 Hyper-parameters (``wrapper_<key>``): encoder mamba|gru|mean, user aug|repl|none, c auto|<number>, inject 1|0,
 dim 256, shared_dim 1024, score_rank 64, inject_rank 64, history 24, hist_dropout 0.2, protos 128, proto_dim 64,
 proto_tau 1, mamba_inner 128, mamba_state 8, ce_weight 1, ce_temp 2, ce_cand 62, kd_weight 0.5, kd_n 256,
-kd_warmup 1500, kd_temp 1, kd_floor 1, g_floor 0.01, aln 0.1, div 0.01, balance 0, rotate 1, graph_refresh 5,
+kd_warmup 1500, kd_temp 1, kd_floor 1e-3, g_floor 0.01, aln 0, div 0, balance 0, rotate 1, graph_refresh 5,
 c_every 1, c_users 4096.
 
 Notes: ROAR is stand-alone (it bundles the input, user and output sides) and cannot be stacked. Backbones that
@@ -101,8 +101,8 @@ class RoarWrapper(GeneralRecommenderWrapper):
         self.ce_weight, self.ce_temp, self.ce_cand = float(hp('ce_weight', 1.0)), float(hp('ce_temp', 2.0)), int(hp('ce_cand', 62))
         self.kd_weight, self.kd_n = float(hp('kd_weight', 0.5)), int(hp('kd_n', 256))
         self.kd_warmup, self.kd_temp = max(1, int(hp('kd_warmup', 1500))), float(hp('kd_temp', 1.0))
-        self.kd_floor, self.g_floor = float(hp('kd_floor', 1.0)), float(hp('g_floor', 1e-2))
-        self.aln, self.div, self.balance = float(hp('aln', 0.1)), float(hp('div', 0.01)), float(hp('balance', 0.0))
+        self.kd_floor, self.g_floor = float(hp('kd_floor', 1e-3)), float(hp('g_floor', 1e-2))
+        self.aln, self.div, self.balance = float(hp('aln', 0.0)), float(hp('div', 0.0)), float(hp('balance', 0.0))
         self.refresh = int(hp('graph_refresh', 5))
         self.c_every, self.c_users = max(1, int(hp('c_every', 1))), int(hp('c_users', 4096))
 

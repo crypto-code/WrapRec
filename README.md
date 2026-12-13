@@ -15,8 +15,6 @@ Four Amazon 5-core datasets, with the benchmark's fixed train/validation/test sp
 
 The experiment registry has 21 models: 17 that read item features (ItemKNNCBF, VBPR, GRCN, MGCN, MSCA, MVGAE, SLMRec, SMORE, MMGCN, FREEDOM, PGL, DualGNN, BM3, LGMRec, DRAGON, MMGCF, LATTICE) are the wrapper sweep, and 4 ID-only baselines (BPR, LightGCN, LayerGCN, SELFCFED_LGN) are baselines only.
 
-## Results
-
 ## Baseline results (Recall@20 / NDCG@20)
 
 Test results of the 21 models on raw features (`reports/baseline.md`, `reports/benchmark_history.json`, 84 records; Recall/NDCG@10/50 are in the report).
@@ -45,44 +43,40 @@ Test results of the 21 models on raw features (`reports/baseline.md`, `reports/b
 | MMGCF | 0.0848 / 0.0370 | 0.0896 / 0.0397 | 0.0605 / 0.0270 | 0.0572 / 0.0258 |
 | MVGAE | 0.0735 / 0.0319 | 0.0728 / 0.0314 | 0.0434 / 0.0186 | 0.0453 / 0.0197 |
 
-**Stored results are enough to skip a cell.** A cell is not retrained when its result is stored; `main.py` looks it up in `reports/benchmark_history.json`, then (for a wrapper) in `reports/<wrapper>_results.json`, then in the report's own HTML table (`reports/baseline.md`, `reports/<wrapper>_results.md`), so the shipped 84 baseline numbers are reused without any checkpoint and a report copied on its own restores its results (the history and report files are rewritten from the union, never shrunk). Checkpoints (`saved/*-raw-best.pth`) are only needed for the paired significance tests; `--force_retrain` retrains regardless.
-
-## Running
+## Quick start
 
 ```bash
 pip install -r requirements.txt
 
-./run_baseline.sh                                     # raw backbones, ALL models x ALL datasets (the default) -> reports/baseline.md
-./run_improved.sh --wrapper trivial -m VBPR -d baby   # wrapped backbones       -> reports/trivial_results.md
-./run_improved.sh --wrapper adapter                   # all 21 models x all datasets (the default; unsupported cells SKIPPED)
-./run_improved.sh --wrapper adapter -m multimodal -d all
-./run_improved.sh --wrapper adapter+distill -m "MGCN FREEDOM" -d baby    # stacked wrappers, inner first
-./run_improved.sh --wrapper distill -m VBPR -d baby --cfg wrapper_kd_weight=0.3   # wrapper hyper-parameters
-
-python scripts/eval_significance.py --wrapper adapter    # paired tests vs baseline -> reports/adapter_significance.md
+./run_baseline.sh                                     # raw backbones, all models x all datasets -> reports/baseline.md
+./run_improved.sh --wrapper adapter                   # every backbone inside a wrapper         -> reports/adapter_results.md
+./run_improved.sh --wrapper trivial -m VBPR -d baby   # one model, one dataset (parity check: equals the baseline)
+./run_improved.sh --wrapper adapter+distill -m "MGCN FREEDOM" -d baby   # stacked wrappers, inner first
 ```
 
-**Live dashboard.** Both run scripts start a web page (default `http://127.0.0.1:8765`, dark theme; `--dashboard-port N`, `--no-dashboard` to skip) that shows the queue, the cell being trained with its loss/validation/test curves, an auto-drawn data-flow diagram of the wrapper stack around the backbone (read from the live module tree, so new wrappers appear without extra code; saved in `reports/model_graphs.json`, and for cells never built here drawn from the wrapper sources, so the model is shown even when every cell is already stored), and baseline vs wrapper results. After each finished wrapped cell a paired significance test runs in the background and fills in the table (`pending` until it finishes). The run script owns the server: when every cell is done (or skipped because it is already stored, which still shows up in the dashboard) the dashboard stays live with the results until you press `q` or Ctrl-C, then the server stops and `reports/live/` (a scratch folder, rebuilt on every launch) is deleted. Without a terminal (nohup, CI) the dashboard stops with the run unless you pass `--keep-dashboard`. A server already started by another run is reused. On a remote machine use `ssh -L 8765:127.0.0.1:8765 <host>`. It can also be started alone: `python scripts/dashboard.py` (add `--clean_on_exit` to delete its live folder when it stops).
+- Finished cells are not retrained: a result already stored in `reports/` is reused (`--force_retrain` redoes it).
+- `run_improved.sh` uses each cell's hyper-parameters from `run_baseline.sh`, so the wrapper is the only difference.
+- Wrapper options are passed as `--cfg wrapper_<key>=VALUE`.
+- Weights are saved to `saved/baseline/` and `saved/<wrapper>/` (a stack `a+b` goes to `saved/a_b/`).
+- Paired significance tests against the baseline: `python scripts/eval_significance.py --wrapper adapter`.
+- Needs bash >= 4 (`brew install bash` on macOS).
 
-`run_improved.sh` reads each cell's hyper-parameters from `run_baseline.sh --print-args`, so the wrapper is the only difference between a baseline and an improved cell. Both use the same trainer and evaluation protocol; finished cells (stored result, see above) are skipped, `--force_retrain` redoes them. Cells a wrapper cannot wrap (for example a trainable adapter around the non-gradient ItemKNNCBF) are listed as `SKIPPED` with the reason. The scripts need bash >= 4 (`brew install bash` on macOS) and pick their Python from `$VIRTUAL_ENV`, `./.venv`, `../.venv` or `python3`.
-
-Reports use the HTML tables of `reports/baseline.md`; the wrapper report adds a "wrapper vs Baseline" section. Run state lives in `reports/benchmark_history.json` (key: dataset, model, feature mode = `raw` or the wrapper name), mirrored by `reports/<wrapper>_results.json` for wrapper runs; checkpoints are `saved/<Model>-<dataset>-<raw|wrapper>-best.pth` (`+` stays in the tag, `_` in the report file name). While a cell trains, `*-latest.pth` is written each epoch so an interrupted run resumes (`--no_save_latest` to disable).
+Both scripts also open a live dashboard (default `http://127.0.0.1:8765`, the next free port if busy) with the queue, training curves, a diagram of the model and baseline vs wrapper results. It stays up after the run until you press `q` or Ctrl-C. Use `--no-dashboard` to skip it.
 
 ## Wrappers
 
-A wrapper is a `GeneralRecommender` that holds another `GeneralRecommender` (`self.backbone`) and decides the loss and the prediction. The trainer sees only the wrapper, so any backbone works unchanged.
+A wrapper is a `GeneralRecommender` that holds another one (`self.backbone`) and controls its loss and prediction, so any backbone works unchanged and wrappers can be stacked (`--wrapper a+b`).
 
 | Wrapper | What it does |
 | :--- | :--- |
-| `trivial` | calls the backbone as is; must reproduce the baseline exactly (parity control) |
-| `adapter` | per-modality low-rank residual adapter on the item features (zero-initialised, so step 0 equals the baseline); kNN graphs are rebuilt from the adapted features |
-| `fusion` | output-level fusion of the backbone scores with a content-head score (row z-scores, `wrapper_gamma`) |
-| `distill` | content head as a teacher: KL on non-train candidates strengthens the backbone; the deployed score is the backbone's |
-| `roar` | stand-alone: history pseudo-user (Mamba/GRU/mean), prototype bank, residual scorer with its own loss, validation-selected blend `c` (see `src/wrappers/roar.py`) |
+| `trivial` | calls the backbone as is (parity control) |
+| `adapter` | low-rank residual adapter on the item features; kNN graphs follow the adapted features |
+| `fusion` | fuses backbone scores with a content-head score |
+| `distill` | content head as a teacher for the backbone; the deployed score is the backbone's |
+| `roar` | history-based pseudo-user with a residual scorer and its own loss (`src/wrappers/roar.py`) |
+| `muse` | Mamba-based user encoding trained jointly with the backbone (`src/wrappers/muse.py`) |
 
-Stacking: `--wrapper a+b` builds `B(A(backbone))`; put input-side wrappers (`adapter`) first and output-side ones (`fusion`, `distill`) last. `roar` cannot be stacked.
-
-**Writing a wrapper** = one file in `src/wrappers/`:
+**Add a wrapper** by dropping one file into `src/wrappers/`:
 
 ```python
 from wrappers import register_wrapper
@@ -92,38 +86,28 @@ from wrappers.base import GeneralRecommenderWrapper
 class Mine(GeneralRecommenderWrapper):
     def __init__(self, config, dataloader, backbone):
         super().__init__(config, dataloader, backbone)
-        self.head = nn.Linear(...)                 # parameters must exist now (the optimiser is built once)
-    def calculate_loss(self, interaction):         # scalar tensor, or a tuple summed by the trainer
+        self.head = nn.Linear(...)                 # create parameters here
+    def calculate_loss(self, interaction):         # scalar tensor, or a tuple
         return self.backbone.calculate_loss(interaction) + ...
     def full_sort_predict(self, interaction):      # [batch, n_items] scores
         return self.backbone.full_sort_predict(interaction)
 ```
 
-It is picked up automatically (`--wrapper mine`). Hyper-parameters come from `self.hp("key", default)` and are set with `--cfg wrapper_key=value`; `supports(backbone, config)` can reject a backbone; `wrapper_params()` lists the wrapper's own parameters (optional `wrapper_lr` / `wrapper_wd` group). Backbones expose `set_modal_features`, `rebuild_feature_graphs` and `user_tables` so wrappers can change features or user tables without knowing the model.
+It is picked up automatically: `./run_improved.sh --wrapper mine`.
 
 ## Repository layout
 
 ```
-|-- main.py                  # entry point: baseline, or --wrapper NAME
-|-- run_baseline.sh          # raw backbones + the per-cell hyper-parameter registry
-|-- run_improved.sh          # wrapped backbones
-|-- scripts/eval_significance.py   # per-user dumps and paired tests, baseline vs wrapper
-|-- scripts/dashboard.py + dashboard.html   # live web dashboard (stdlib server, single page)
-|-- scripts/start_dashboard.sh     # sourced by the run scripts to launch it
-|-- scripts/fonts/                 # bundled Ubuntu font (Ubuntu Font Licence, UFL.txt)
-|-- reports/                 # baseline.md, <wrapper>_results.md, <wrapper>_significance.md, benchmark_history.json
-|-- images/                  # upstream MMRec figure and logo
-|-- evaluation/              # upstream MMRec reference results
-|-- data/                    # datasets (gitignored); data/<ds>/cache/ holds kNN graphs
-|-- saved/                   # checkpoints and per-user metrics (gitignored)
-|-- src/
-|   |-- wrappers/            # GeneralRecommenderWrapper, the registry and the wrappers
-|   |-- common/              # trainer, GeneralRecommender, losses, encoders
-|   |-- configs/             # YAML configurations
-|   |-- models/              # backbones
-|   |-- utils/               # data loading, evaluation, model builder, terminal UI
-|-- requirements.txt
-|-- LICENSE
+main.py              entry point (baseline, or --wrapper NAME)
+run_baseline.sh      raw backbones + per-cell hyper-parameters
+run_improved.sh      wrapped backbones
+scripts/             significance tests, live dashboard
+src/wrappers/        wrapper base class and the wrappers
+src/models/          backbones
+src/common/          trainer, base recommender, losses
+reports/             baseline.md, <wrapper>_results.md, benchmark_history.json
+saved/               checkpoints (gitignored)
+data/                datasets (gitignored)
 ```
 
 ## License

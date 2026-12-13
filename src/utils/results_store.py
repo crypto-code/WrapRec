@@ -8,6 +8,9 @@ hit wins per (dataset, model):
   2. ``reports/<stem>.json``              one mode only; written next to its report for wrapper runs
   3. ``reports/<stem>.md``                the HTML table itself (a copy of a report is enough to restore its results)
 
+Checkpoints are kept per mode: ``saved/baseline/`` for the raw backbones, ``saved/<wrapper>/`` for a wrapper
+(``+`` -> ``_``); see ``ckpt_file`` / ``find_ckpt``.
+
 where ``<stem>`` is ``baseline`` for the raw backbones and ``<wrapper>_results`` otherwise (``+`` becomes ``_``).
 """
 import json
@@ -27,6 +30,30 @@ def mode_of(wrapper):
 def stem(mode):
     mode = mode_of(mode)
     return 'baseline' if mode == 'raw' else f"{mode.replace('+', '_')}_results"
+
+
+def ckpt_subdir(mode):
+    """Folder under the checkpoint root: ``baseline`` for the raw backbones, ``<wrapper>`` otherwise (``+`` -> ``_``,
+    like the report names, so ``adapter+distill`` lives in ``adapter_distill``)."""
+    mode = mode_of(mode)
+    return 'baseline' if mode == 'raw' else mode.replace('+', '_')
+
+
+def ckpt_file(root, model, dataset, mode, kind='best'):
+    """Where a cell's checkpoint is written: ``<root>/<baseline|wrapper>/<Model>-<dataset>-<mode>-<kind>.pth``
+    (``kind`` = ``best`` or the mid-run ``latest``). The mode stays in the file name so a file moved elsewhere is
+    still self-describing."""
+    return os.path.join(root, ckpt_subdir(mode), f"{model}-{dataset}-{mode_of(mode)}-{kind}.pth")
+
+
+def find_ckpt(root, model, dataset, mode, kind='best'):
+    """Existing checkpoint of a cell: the subfolder layout first, then the old flat ``<root>/<name>.pth`` (so
+    checkpoints written before the subfolders existed are still found). None when neither exists."""
+    path = ckpt_file(root, model, dataset, mode, kind)
+    if os.path.exists(path):
+        return path
+    flat = os.path.join(root, os.path.basename(path))
+    return flat if os.path.exists(flat) else None
 
 
 def _hms(text):

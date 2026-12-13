@@ -4,7 +4,7 @@
 # Trains the same recommenders as ./run_baseline.sh, with the same hyperparameters,
 # but every backbone is wrapped by a wrapper from src/wrappers/ and trained from
 # scratch as one model (same trainer, same evaluation protocol).
-# Checkpoints: saved/<M>-<ds>-<wrapper>-best.pth; results: reports/<wrapper>_results.md
+# Checkpoints: saved/<wrapper>/<M>-<ds>-<wrapper>-best.pth (stack a+b -> saved/a_b/; baseline weights are in saved/baseline/); results: reports/<wrapper>_results.md
 # (same layout as reports/baseline.md, plus a "<wrapper> vs Baseline" section) and
 # reports/<wrapper>_results.json. With no -m / -d it covers ALL models on ALL datasets (cells a
 # wrapper does not support are SKIPPED). A cell whose result is already stored (benchmark_history.json,
@@ -67,7 +67,7 @@ while [[ $# -gt 0 ]]; do
             while [[ $# -gt 0 && "$1" != -* ]]; do EXTRA_ARGS+=("$1"); shift; done ;;
         -h|--help) sed -n 2,21p "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             echo "Options: --wrapper NAME  -m MODELS|all|multimodal|cf  -d DATASETS|all  --all-models  --all-multimodal  --all-cf  --all-datasets"
-            echo "         -e EPOCHS  -s PATIENCE  -b BATCH  --lr LR  --cfg k=v ...  --force_retrain  --no_save_latest  --no-dashboard  --dashboard-port N  --keep-dashboard"
+            echo "         -e EPOCHS  -s PATIENCE  -b BATCH  --lr LR  --cfg k=v ...  --force_retrain  --no_save_latest  --no-dashboard  --dashboard-port N (first port tried)  --keep-dashboard"
             echo "Wrappers: $("$PYTHON" -c "import sys; sys.path.insert(0, '$SCRIPT_DIR/src'); from wrappers import available_wrappers as a; print(' '.join(a()))")"
             exit 0 ;;
         *) EXTRA_ARGS+=("$1"); shift ;;

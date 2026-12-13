@@ -26,7 +26,7 @@ if SRC_DIR not in sys.path:
 
 from utils.quick_start import quick_start
 from utils.ui_monitor import TrainingStudioMonitor
-from utils.results_store import load_results, is_done
+from utils.results_store import load_results, is_done, find_ckpt
 from wrappers import WrapperNotSupported
 
 ALL_DATASETS = ['baby', 'sports', 'clothing', 'elec']
@@ -58,8 +58,7 @@ def spawn_significance(wrapper, model, dataset, ckpt_dir, live_dir):
     """Paired test of one finished wrapped cell against its baseline, in a detached process so the next cell can
     train meanwhile (results stream to the dashboard through reports/<wrapper>_significance.json)."""
     import subprocess
-    base_ckpt = os.path.join(CUR_DIR, ckpt_dir, f"{model}-{dataset}-raw-best.pth")
-    if not os.path.exists(base_ckpt):
+    if find_ckpt(os.path.join(CUR_DIR, ckpt_dir), model, dataset, 'raw') is None:
         return
     try:
         log = open(os.path.join(live_dir, 'significance.log'), 'a')
@@ -96,7 +95,7 @@ def main():
     parser.add_argument('--n_layers', type=int, default=None, help='Number of graph convolution layers')
     parser.add_argument('--gpu_id', type=int, default=0, help='GPU device ID')
     parser.add_argument('--mg', action='store_true', default=False, help='Enable Mirror Gradient')
-    parser.add_argument('--checkpoint_dir', type=str, default='saved', help='Directory to persist and resume model weights')
+    parser.add_argument('--checkpoint_dir', type=str, default='saved', help='Root directory for model weights: <dir>/baseline/ for the raw backbones, <dir>/<wrapper>/ for a wrapper')
     parser.add_argument('--no_save_model', action='store_true', default=False, help='Disable saving checkpoints')
     parser.add_argument('--save_latest', action='store_true', default=True,
                         help='(default, kept for compatibility) write <model>-<dataset>-<tag>-latest.pth (weights + '
