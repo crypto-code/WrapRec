@@ -1,8 +1,8 @@
 # CRAFT-MMRec CRAFT Report (OC-BASA Features + Freq-SAPF Prior Fusion)
 
-*Generated on: 2026-12-13 08:43:48* | *Device: NVIDIA CUDA (NVIDIA RTX PRO 6000 Blackwell Server Edition)* | *Mode: Craft*
+*Generated on: 2026-12-13 08:56:48* | *Device: NVIDIA CUDA (NVIDIA RTX PRO 6000 Blackwell Server Edition)* | *Mode: Craft*
 
-*Datasets: 1 | Models: 1 | Result rows: 1*
+*Datasets: 1 | Models: 3 | Result rows: 3*
 
 <table border="1" style="border-collapse: collapse; width: 100%; text-align: center; font-family: sans-serif;">
   <thead>
@@ -26,7 +26,19 @@
   </thead>
   <tbody>
     <tr style="background-color: #f6f8fa; color: #24292e;">
-      <td rowspan="1" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">BABY</td>
+      <td rowspan="3" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">BABY</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">GRCN</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0/1000</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0:00:05</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #0366d6;">0.0000</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0000</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.0000</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; color: #b08800;">0.0000</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #d73a49;">0.0000</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.0000</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">FAILED (ModuleNotFoundError)</td>
+    </tr>
+    <tr style="background-color: #f6f8fa; color: #24292e;">
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">ItemKNNCBF</td>
       <td style="padding: 8px; border: 1px solid #d1d5da;">1/1000</td>
       <td style="padding: 8px; border: 1px solid #d1d5da;">0:02:45</td>
@@ -38,13 +50,25 @@
       <td style="padding: 8px; border: 1px solid #d1d5da;">0.0348</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">✓ CONVERGED</td>
     </tr>
+    <tr style="background-color: #f6f8fa; color: #24292e;">
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">VBPR</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">42/1000</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0:08:00</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #0366d6;">0.0654</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0958</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.1602</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; color: #b08800;">0.0377</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #d73a49;">0.0455</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.0586</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">✓ CONVERGED</td>
+    </tr>
   </tbody>
 </table>
 
 
 ## CRAFT vs Raw (test split)
 
-Same model, same dataset, same hyperparameters; the raw record is the baseline run ([`baseline_report.md`](baseline_report.md)). R@20 higher in **1/1** cells. α = softplus(b) is the prior weight at an item degree of 30 and ω the learned frequency slope (α_i = softplus(b + ω φ_i), φ_i > 0 for tail items); α tail / head are the mean α_i of items with degree < 30 / >= 30. Paired significance tests: [`improvement_significance.md`](improvement_significance.md).
+Same model, same dataset, same hyperparameters; the raw record is the baseline run ([`baseline_report.md`](baseline_report.md)). R@20 higher in **2/2** cells. α = softplus(b) is the prior weight at an item degree of 30 and ω the learned frequency slope (α_i = softplus(b + ω φ_i), φ_i > 0 for tail items); α tail / head are the mean α_i of items with degree < 30 / >= 30. Paired significance tests: [`improvement_significance.md`](improvement_significance.md).
 
 <table border="1" style="border-collapse: collapse; width: 100%; text-align: center; font-family: sans-serif;">
   <thead>
@@ -70,7 +94,7 @@ Same model, same dataset, same hyperparameters; the raw record is the baseline r
   </thead>
   <tbody>
     <tr style="background-color: #f6f8fa; color: #24292e;">
-      <td rowspan="1" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">BABY</td>
+      <td rowspan="2" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">BABY</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">ItemKNNCBF</td>
       <td style="padding: 8px; border: 1px solid #d1d5da;">0.0415</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0492</td>
@@ -82,6 +106,19 @@ Same model, same dataset, same hyperparameters; the raw record is the baseline r
       <td style="padding: 8px; border: 1px solid #d1d5da;">-0.039</td>
       <td style="padding: 8px; border: 1px solid #d1d5da;">0.378</td>
       <td style="padding: 8px; border: 1px solid #d1d5da;">0.404</td>
+    </tr>
+    <tr style="background-color: #f6f8fa; color: #24292e;">
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">VBPR</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.0718</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0958</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+33.4%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.0308</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #d73a49;">0.0455</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+47.7%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.604</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">+0.433</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.927</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.497</td>
     </tr>
   </tbody>
 </table>

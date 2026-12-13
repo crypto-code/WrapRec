@@ -1,10 +1,10 @@
 # CRAFT-MMRec Improvement Significance (CRAFT vs Raw, test split)
 
-*Generated on: 2026-12-13 08:44:23* | *Device: NVIDIA CUDA (NVIDIA RTX PRO 6000 Blackwell Server Edition)* | *Base: `raw`* | *Treatment: `craft`* | *Split: test*
+*Generated on: 2026-12-13 08:56:48* | *Device: NVIDIA CUDA (NVIDIA RTX PRO 6000 Blackwell Server Edition)* | *Base: `raw`* | *Treatment: `craft`* | *Split: test*
 
-*Datasets: 1 | Models: 1 | Pairs: 1 | Significant R@20 gain (Holm): 1/1 | Significant NDCG@20 gain (Holm): 1/1 | Pooled models significant: 1/1*
+*Datasets: 1 | Models: 2 | Pairs: 2 | Significant R@20 gain (Holm): 2/2 | Significant NDCG@20 gain (Holm): 2/2 | Pooled models significant: 2/2*
 
-Paired per-user comparison of the **Raw** and **CRAFT** arms of every saved best checkpoint (seed 999) on the **test** split ([`baseline_report.md`](baseline_report.md), [`craft_report.md`](craft_report.md)); each checkpoint is reloaded with the config stored in it and scored once. Tests: two-sided paired Wilcoxon signed-rank; paired bootstrap 95% CI of the relative gain (10,000 resamples); exact McNemar on Hit@20 (users lost / won by the treatment); Holm over all 1 (model, dataset) pairs per metric. Pooled per model: stratified sign-flip permutation of the mean relative R@20 gain across datasets (10,000 permutations, users are only exchanged with themselves), Holm over models. Verdict: ✓ SIGNIFICANT when the Holm-adjusted p < 0.05 and the gain is positive, ✗ WORSE when significant and negative, · N.S. otherwise. Produced by `python main.py --craft` (`run_craft.sh`) after training, or by `python eval_significance.py -m all -d all --base raw --treat craft`; every run adds its pairs to `reports/significance_history.json` and this report is rebuilt from all stored pairs.
+Paired per-user comparison of the **Raw** and **CRAFT** arms of every saved best checkpoint (seed 999) on the **test** split ([`baseline_report.md`](baseline_report.md), [`craft_report.md`](craft_report.md)); each checkpoint is reloaded with the config stored in it and scored once. Tests: two-sided paired Wilcoxon signed-rank; paired bootstrap 95% CI of the relative gain (10,000 resamples); exact McNemar on Hit@20 (users lost / won by the treatment); Holm over all 2 (model, dataset) pairs per metric. Pooled per model: stratified sign-flip permutation of the mean relative R@20 gain across datasets (10,000 permutations, users are only exchanged with themselves), Holm over models. Verdict: ✓ SIGNIFICANT when the Holm-adjusted p < 0.05 and the gain is positive, ✗ WORSE when significant and negative, · N.S. otherwise. Produced by `python main.py --craft` (`run_craft.sh`) after training, or by `python eval_significance.py -m all -d all --base raw --treat craft`; every run adds its pairs to `reports/significance_history.json` and this report is rebuilt from all stored pairs.
 
 ## Per (Model, Dataset)
 
@@ -35,7 +35,7 @@ Paired per-user comparison of the **Raw** and **CRAFT** arms of every saved best
   </thead>
   <tbody>
     <tr style="background-color: #f6f8fa; color: #24292e;">
-      <td rowspan="1" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">BABY</td>
+      <td rowspan="2" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">BABY</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">ItemKNNCBF</td>
       <td style="padding: 8px; border: 1px solid #d1d5da;">19,445</td>
       <td style="padding: 8px; border: 1px solid #d1d5da;">0.0415</td>
@@ -48,6 +48,22 @@ Paired per-user comparison of the **Raw** and **CRAFT** arms of every saved best
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+25.8%</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; color: #22863a;">[+21.3%, +30.6%]</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">✓ SIGNIFICANT</td>
+    </tr>
+    <tr style="background-color: #f6f8fa; color: #24292e;">
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">VBPR</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">19,445</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.0718</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0958</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+33.5%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; color: #22863a;">[+27.1%, +40.1%]</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">619 / 1,118</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+47.9%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; color: #22863a;">[+40.1%, +56.2%]</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">✓ SIGNIFICANT</td>
     </tr>
@@ -82,31 +98,31 @@ Paired per-user comparison of the **Raw** and **CRAFT** arms of every saved best
   <tbody>
     <tr style="background-color: #f6f8fa; color: #24292e;">
       <td rowspan="1" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">BABY</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da;">1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+26.7%</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+18.6%</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+25.8%</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+67.8%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+37.1%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+26.1%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+36.9%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+45.3%</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+18.6%</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
     </tr>
     <tr style="background-color: #ffffff; color: #24292e;">
       <td rowspan="1" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">ALL</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da;">1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">1/1</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+26.7%</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+18.6%</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+25.8%</td>
-      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+67.8%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">2/2</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+37.1%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+26.1%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+36.9%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+45.3%</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+18.6%</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
     </tr>
@@ -134,7 +150,16 @@ Paired per-user comparison of the **Raw** and **CRAFT** arms of every saved best
       <td style="padding: 8px; border: 1px solid #d1d5da;">19,445</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+18.6%</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0002</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">✓ SIGNIFICANT</td>
+    </tr>
+    <tr style="background-color: #ffffff; color: #24292e;">
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">VBPR</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">1</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">19,445</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+33.5%</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;"><1e-4</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0002</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #28a745;">✓ SIGNIFICANT</td>
     </tr>
   </tbody>
@@ -170,7 +195,7 @@ Recall@20 restricted to the test items of one stratum of the train-split item de
   </thead>
   <tbody>
     <tr style="background-color: #f6f8fa; color: #24292e;">
-      <td rowspan="1" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">BABY<br><sub>2,242 / 6,165 / 12,017</sub></td>
+      <td rowspan="2" style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; background-color: #e1e4e8;">BABY<br><sub>2,242 / 6,165 / 12,017</sub></td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">ItemKNNCBF</td>
       <td style="padding: 8px; border: 1px solid #d1d5da;">0.0475</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0477</td>
@@ -184,6 +209,21 @@ Recall@20 restricted to the test items of one stratum of the train-split item de
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0489</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+30.0%</td>
       <td style="padding: 8px; border: 1px solid #d1d5da; color: #22863a;">[+23.7%, +37.3%]</td>
+    </tr>
+    <tr style="background-color: #f6f8fa; color: #24292e;">
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: 600;">VBPR</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.0036</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0256</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+618.8%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; color: #22863a;">[+319.2%, +1766.7%]</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.0069</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.0365</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+429.2%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; color: #22863a;">[+305.9%, +635.7%]</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da;">0.1168</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">0.1380</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; font-weight: bold; color: #22863a;">+18.2%</td>
+      <td style="padding: 8px; border: 1px solid #d1d5da; color: #22863a;">[+12.7%, +24.0%]</td>
     </tr>
   </tbody>
 </table>
