@@ -186,21 +186,55 @@ def make_handler(snapshot, live_dir):
     return Handler
 
 
+def serve(args):
+    import signal
+    import socket
+    import shutil
+
+    os.makedirs(args.live_dir, exist_ok=True)
+    handler = make_handler(Snapshot(args.live_dir), args.live_dir)
+    server = None
+    for port in range(args.port, args.port + 10):  # a busy port is not fatal: use the next free one
+        try:
+            server = ThreadingHTTPServer((args.host, port), handler)
+            break
+        except OSError:
+            continue
+    if server is None:
+        sys.exit(f"no free port in {args.port}-{args.port + 9}")
+    server.daemon_threads = True
+    port = server.server_address[1]
+    with open(os.path.join(args.live_dir, "dashboard.pid"), "w") as f:  # read by scripts/start_dashboard.sh
+        f.write(f"{os.getpid()} {port}")
+    print(f"CRAFT-MMRec dashboard on http://{args.host}:{port}  (live dir: {args.live_dir})", flush=True)
+
+    def stop(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    if args.parent_pid:  # the run script died without cleaning up: do not linger
+        def watch():
+            while pid_alive(args.parent_pid):
+                time.sleep(2)
+            os.kill(os.getpid(), signal.SIGTERM)
+        threading.Thread(target=watch, daemon=True).start()
+    try:
+        server.serve_forever()
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        if args.clean_on_exit:
+            shutil.rmtree(args.live_dir, ignore_errors=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--live_dir", default=os.path.join(REPORTS, "live"))
-    args = ap.parse_args()
-    os.makedirs(args.live_dir, exist_ok=True)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(Snapshot(args.live_dir), args.live_dir))
-    server.daemon_threads = True
-    print(f"CRAFT-MMRec dashboard on http://{args.host}:{args.port}  (live dir: {args.live_dir})", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    ap.add_argument("--parent_pid", type=int, default=0, help="exit when this process (the run script) is gone")
+    ap.add_argument("--clean_on_exit", action="store_true", help="delete the live dir when the server stops")
+    serve(ap.parse_args())
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

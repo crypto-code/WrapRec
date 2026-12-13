@@ -45,6 +45,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --no-dashboard|--no_dashboard) DASHBOARD=0; shift ;;
         --dashboard-port) DASHBOARD_PORT="$2"; shift 2 ;;
+        --keep-dashboard) DASH_KEEP=1; shift ;;
         -w|--wrapper) WRAPPER="$2"; shift 2 ;;
         --all-multimodal|--all-models) MODELS="$ALL_MULTIMODAL_MODELS"; shift ;;
         --all-cf) MODELS="$ALL_CF_MODELS"; shift ;;
@@ -60,7 +61,7 @@ while [[ $# -gt 0 ]]; do
             while [[ $# -gt 0 && "$1" != -* ]]; do EXTRA_ARGS+=("$1"); shift; done ;;
         -h|--help) sed -n 2,18p "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             echo "Options: --wrapper NAME  -m MODELS  -d DATASETS  --all-multimodal  --all-cf  --all-datasets"
-            echo "         -e EPOCHS  -s PATIENCE  -b BATCH  --lr LR  --cfg k=v ...  --force_retrain  --no_save_latest  --no-dashboard  --dashboard-port N"
+            echo "         -e EPOCHS  -s PATIENCE  -b BATCH  --lr LR  --cfg k=v ...  --force_retrain  --no_save_latest  --no-dashboard  --dashboard-port N  --keep-dashboard"
             echo "Wrappers: $("$PYTHON" -c "import sys; sys.path.insert(0, '$SCRIPT_DIR/src'); from wrappers import available_wrappers as a; print(' '.join(a()))")"
             exit 0 ;;
         *) EXTRA_ARGS+=("$1"); shift ;;
@@ -98,12 +99,15 @@ done
 
 echo ""
 echo "=================================================================="
+STATUS=0
 if [ -n "$FAILED_RUNS" ]; then
     echo "  FAILED runs:$FAILED_RUNS (see the traceback above)"
-    echo "=================================================================="
-    exit 1
+    STATUS=1
+else
+    echo "  All $WRAPPER runs completed."
+    echo "  Report updated: reports/${WRAPPER//+/_}_results.md"
+    echo "  Significance:   python scripts/eval_significance.py --wrapper $WRAPPER"
 fi
-echo "  All $WRAPPER runs completed."
-echo "  Report updated: reports/${WRAPPER//+/_}_results.md"
-echo "  Significance:   python scripts/eval_significance.py --wrapper $WRAPPER"
 echo "=================================================================="
+if type dashboard_wait > /dev/null 2>&1; then dashboard_wait; fi   # stay up until q / Ctrl-C
+exit $STATUS

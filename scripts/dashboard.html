@@ -125,7 +125,7 @@ td.sep, th.sep { border-left: 1px solid var(--grid); }
   <span class="sp"></span>
   <label class="mut">compare <select id="wsel"></select></label>
   <button id="theme" title="toggle light / dark">◐</button>
-  <span class="chip"><span class="dot" id="conn"></span><span id="connt">connecting…</span></span>
+  <span class="chip"><span class="dot" id="conn"></span><span id="connt">connecting...</span></span>
 </header>
 <main>
   <aside class="card" id="queue"></aside>
@@ -147,9 +147,9 @@ td.sep, th.sep { border-left: 1px solid var(--grid); }
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const f4 = x => x == null || isNaN(x) ? "–" : Number(x).toFixed(4);
-const pct = r => r == null || !isFinite(r) ? "–" : (r >= 0 ? "+" : "−") + Math.abs(r * 100).toFixed(2) + "%";
-const fmtP = p => p == null ? "–" : p < 1e-4 ? "<1e-4" : p.toFixed(4);
+const f4 = x => x == null || isNaN(x) ? "-" : Number(x).toFixed(4);
+const pct = r => r == null || !isFinite(r) ? "-" : (r >= 0 ? "+" : "-") + Math.abs(r * 100).toFixed(2) + "%";
+const fmtP = p => p == null ? "-" : p < 1e-4 ? "<1e-4" : p.toFixed(4);
 const dur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + "h " : "") + (h || m ? m + "m " : "") + (s % 60) + "s"; };
 const nfmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
@@ -185,8 +185,8 @@ function queueItems() {
 function renderHeader() {
   const st = snap.state, w = st.wrapper || "raw";
   put("runchips", w === "raw" ? `<span class="chip raw">baseline · raw features</span>` :
-    w.split("+").map(x => `<span class="chip wrap">${esc(x)}</span>`).join('<span class="arrow">→</span>') +
-    (w.includes("+") ? `<span class="mut">(inner → outer)</span>` : ""));
+    w.split("+").map(x => `<span class="chip wrap">${esc(x)}</span>`).join('<span class="arrow">-></span>') +
+    (w.includes("+") ? `<span class="mut">(inner -> outer)</span>` : ""));
   $("#sess").textContent = st.session ? "session " + st.session : "no session yet";
   $("#dev").textContent = st.device || "device ?";
   const sel = $("#wsel"), opts = ["", ...snap.modes.filter(m => m !== "raw")];
@@ -233,10 +233,10 @@ function renderNow() {
   const st = snap.state, c = current();
   let h = "";
   const stalled = c && !snap.alive;
-  if (!st.session) h = '<div class="empty">Waiting for a run…<br>Start <code>./run_baseline.sh</code> or <code>./run_improved.sh --wrapper trivial</code>.</div>';
+  if (!st.session) h = '<div class="empty">Waiting for a run...<br>Start <code>./run_baseline.sh</code> or <code>./run_improved.sh --wrapper trivial</code>.</div>';
   else if (!c) {
     const nPend = (st.queue || []).filter(x => x.status === "pending").length;
-    h = `<h2><span>Now training</span></h2><div class="banner">${st.finished ? "✓ Run finished." : nPend ? "Between cells… the next one starts shortly." : "Idle."}${snap.alive ? "" : ' <span class="mut">(training process is not running)</span>'}</div>`;
+    h = `<h2><span>Now training</span></h2><div class="banner">${st.finished ? "✓ Run finished." : nPend ? "Between cells... the next one starts shortly." : "Idle."}${snap.alive ? "" : ' <span class="mut">(training process is not running)</span>'}</div>`;
   } else {
     const done = Math.max(0, c.epoch - 1) + (c.total_batches ? c.batch / c.total_batches : 0);
     const el = (snap.server_time - c.started);
@@ -250,11 +250,11 @@ function renderNow() {
       <div class="bar" style="margin:10px 0 2px"><i style="width:${c.total_batches ? 100 * c.batch / c.total_batches : 0}%"></i></div>
       <div class="mut" style="font-size:11.5px">epoch ${c.epoch} · batch ${c.batch}/${c.total_batches || "?"} (up to ${c.total_epochs} epochs, early stopping)</div>
       <div class="now">
-        <div class="kpi"><div class="l">batch loss</div><div class="v">${c.loss == null ? "–" : c.loss.toFixed(4)}</div><div class="s">${c.epoch_sec ? c.epoch_sec + " s / epoch" : ""}</div></div>
+        <div class="kpi"><div class="l">batch loss</div><div class="v">${c.loss == null ? "-" : c.loss.toFixed(4)}</div><div class="s">${c.epoch_sec ? c.epoch_sec + " s / epoch" : ""}</div></div>
         <div class="kpi"><div class="l">best valid R@20</div><div class="v">${f4(c.best_valid)}</div><div class="s">${best ? `epoch ${best.epoch}${since ? ` · ${since} ago` : " · now"}` : ""}</div></div>
         <div class="kpi"><div class="l">test R@20 at best</div><div class="v">${f4(cur)}</div><div class="s">${rel != null ? `<span class="${rel >= 0 ? "good" : "bad"}">${rel >= 0 ? "▲" : "▼"} ${pct(rel).slice(1)}</span> vs baseline ${f4(bt)}` : bt ? "baseline " + f4(bt) : ""}</div></div>
         <div class="kpi"><div class="l">test N@20 at best</div><div class="v">${f4(c.best_test?.["ndcg@20"])}</div><div class="s">${b ? "baseline " + f4(b["ndcg@20"]) : ""}</div></div>
-        <div class="kpi"><div class="l">elapsed</div><div class="v">${dur(el)}</div><div class="s">${done ? "≈ " + dur(el / Math.max(done, 1e-6)) + " / epoch" : ""}</div></div>
+        <div class="kpi"><div class="l">elapsed</div><div class="v">${dur(el)}</div><div class="s">${done ? "~= " + dur(el / Math.max(done, 1e-6)) + " / epoch" : ""}</div></div>
       </div>`;
   }
   put("now", h);
@@ -264,13 +264,13 @@ function renderNow() {
 function diagram() {
   const v = inspected(), g = v?.graph;
   if (!v) return { html: '<div class="empty">The model diagram appears when a cell starts.</div>', loss: "" };
-  if (!g || g.error) return { html: `<div class="empty">${v.loading ? "loading…" : g ? esc(g.error) : "building model…"}</div>`, loss: "" };
+  if (!g || g.error) return { html: `<div class="empty">${v.loading ? "loading..." : g ? esc(g.error) : "building model..."}</div>`, loss: "" };
   const run = v.live && snap.alive;
   const lv = g.levels.slice();  // outermost first
-  const inputs = lv.filter(l => l.side !== "output");  // data → outermost … innermost → backbone
-  const outputs = lv.filter(l => l.side === "output" || l.side === "both").reverse();  // backbone → innermost … outermost → scores
+  const inputs = lv.filter(l => l.side !== "output");  // data -> outermost ... innermost -> backbone
+  const outputs = lv.filter(l => l.side === "output" || l.side === "both").reverse();  // backbone -> innermost ... outermost -> scores
   const feats = Object.entries(g.backbone.features || {});
-  const nodes = [{ k: "data", title: "Data", sub: "user–item graph", chips: feats.map(([n, s]) => `${n} [${s.join("×")}]`), c: "var(--muted)" }];
+  const nodes = [{ k: "data", title: "Data", sub: "user-item graph", chips: feats.map(([n, s]) => `${n} [${s.join("x")}]`), c: "var(--muted)" }];
   for (const l of inputs) nodes.push({ k: "w", title: l.name, sub: l.side === "none" ? "pass-through" : l.side === "both" ? "feat. + scores" : "features", chips: l.modules, params: l.params, c: "var(--wrap)", dashed: l.side === "none" });
   nodes.push({ k: "b", title: g.backbone.name, sub: "backbone", params: g.backbone.params, chips: [], c: "var(--loss)" });
   for (const l of outputs) nodes.push({ k: "w", title: l.name, sub: l.side === "both" ? "score side" : "scores / loss", chips: l.side === "both" ? [] : l.modules, params: l.side === "both" ? null : l.params, c: "var(--wrap)", link: l.side === "both" ? l.name : null });
@@ -288,10 +288,10 @@ function diagram() {
     const active = run && n.k === "b";
     s += `<g ${active ? 'class="pulse"' : ""}><rect x="${x}" y="${Y0}" width="${W}" height="${H}" rx="10" fill="var(--surface)" stroke="${n.c}" stroke-width="${n.k === "w" ? 2 : 1.5}" ${n.dashed ? 'stroke-dasharray="5 4"' : ""}/>
       <rect x="${x}" y="${Y0}" width="6" height="${H}" rx="3" fill="${n.c}"/>
-      <text x="${x + 16}" y="${Y0 + 26}" font-size="13.5" font-weight="700" fill="var(--ink)">${esc(n.title.length > 13 ? n.title.slice(0, 12) + "…" : n.title)}</text>
+      <text x="${x + 16}" y="${Y0 + 26}" font-size="13.5" font-weight="700" fill="var(--ink)">${esc(n.title.length > 13 ? n.title.slice(0, 12) + "..." : n.title)}</text>
       <text x="${x + 16}" y="${Y0 + 44}" font-size="11" fill="var(--ink2)">${esc(n.sub)}</text>
       ${n.params != null ? `<text x="${x + 16}" y="${Y0 + 64}" font-size="11" fill="var(--muted)">${nfmt(n.params)} params</text>` : ""}</g>`;
-    n.chips.forEach((c, j) => { s += `<text x="${x + 6}" y="${Y0 + H + 18 + j * rowH}" font-size="11" fill="var(--ink2)">▸ ${esc(c.length > 20 ? c.slice(0, 19) + "…" : c)}</text>`; });
+    n.chips.forEach((c, j) => { s += `<text x="${x + 6}" y="${Y0 + H + 18 + j * rowH}" font-size="11" fill="var(--ink2)">▸ ${esc(c.length > 20 ? c.slice(0, 19) + "..." : c)}</text>`; });
   });
   // dashed link between the two sides of a 'both' wrapper
   nodes.forEach((n, i) => {
@@ -306,7 +306,7 @@ function diagram() {
   const tr = g.levels.reduce((a, l) => a + l.params, 0);
   const loss = `<span>Loss = ${last && last.length > 1 ? last.map((x, i) => `<span class="chip">term ${i + 1}: ${x.toFixed(4)}</span>`).join(" + ") : last ? `<span class="chip">${last[0].toFixed(4)}</span>` : "backbone loss" + (g.levels.length ? " + wrapper terms" : "")}</span>
     <span class="mut">· ${nfmt(g.total_params)} params total (wrapper ${nfmt(tr)})</span>
-    ${g.levels.slice().reverse().map(l => `<div style="flex-basis:100%;font-size:12px"><b>${esc(l.name)}</b> <span class="mut">${esc(l.side)}</span> — ${esc(l.doc)}</div>`).join("")}`;
+    ${g.levels.slice().reverse().map(l => `<div style="flex-basis:100%;font-size:12px"><b>${esc(l.name)}</b> <span class="mut">${esc(l.side)}</span> - ${esc(l.doc)}</div>`).join("")}`;
   return { html: s, loss };
 }
 function renderDiagram() {
@@ -390,7 +390,7 @@ function sigCell(key, metric) {
     return `<span class="${cls}" data-tip="Holm p=${fmtP(v.p)} · ${ci}">${txt} <span class="mut">p=${fmtP(v.p)}</span></span>`;
   }
   if (rec && isDone(rec.status)) return '<span class="warn" data-tip="paired test runs after the cell finishes (scripts/eval_significance.py)">◌ pending</span>';
-  return '<span class="mut">–</span>';
+  return '<span class="mut">-</span>';
 }
 function renderResults() {
   const wr = snap.wrapper, isRun = wr !== "raw", c = current();
@@ -412,19 +412,19 @@ function renderResults() {
       const bv = b?.[metric], wv = w?.[metric];
       if (!isRun) return `<td>${f4(bv)}</td>`;
       const r = bv && wv != null ? (wv - bv) / bv : null;
-      return `<td>${f4(bv)}</td><td>${live && w ? "<span class='mut'>" + f4(wv) + "</span>" : f4(wv)}</td><td>${r == null ? "–" : `<span class="${r >= 0 ? "good" : "bad"}">${r >= 0 ? "▲" : "▼"} ${pct(r).slice(1)}</span>`}</td>`;
+      return `<td>${f4(bv)}</td><td>${live && w ? "<span class='mut'>" + f4(wv) + "</span>" : f4(wv)}</td><td>${r == null ? "-" : `<span class="${r >= 0 ? "good" : "bad"}">${r >= 0 ? "▲" : "▼"} ${pct(r).slice(1)}</span>`}</td>`;
     };
     if (isRun) {
       for (const met of ["recall@20", "ndcg@20"]) { const v = verdict(key, met); if (v) { tot++; if (met === "recall@20") { v.kind === "better" ? nb++ : v.kind === "worse" ? nw++ : nn++; } } }
       if (rec && isDone(rec.status) && !verdict(key, "recall@20")) np++;
     }
-    const st = live ? '<span class="spin"></span> training' : !rec ? (items.find(x => x.key === key)?.status === "skipped" ? '<span class="mut">skipped</span>' : '<span class="mut">–</span>') : /SKIPPED/.test(rec.status) ? `<span class="mut" data-tip="${esc(rec.status)}">skipped</span>` : /FAILED/.test(rec.status) ? '<span class="bad">failed</span>' : esc(String(rec.status).replace(/^[^A-Za-z]+/, "").toLowerCase());
+    const st = live ? '<span class="spin"></span> training' : !rec ? (items.find(x => x.key === key)?.status === "skipped" ? '<span class="mut">skipped</span>' : '<span class="mut">-</span>') : /SKIPPED/.test(rec.status) ? `<span class="mut" data-tip="${esc(rec.status)}">skipped</span>` : /FAILED/.test(rec.status) ? '<span class="bad">failed</span>' : esc(String(rec.status).replace(/^[^A-Za-z]+/, "").toLowerCase());
     rows += `<tr class="${live ? "cur" : ""}"><td>${esc(m)}</td>${cellsFor("recall@20")}${isRun ? "<td class='sep'>" + sigCell(key, "recall@20") + "</td>" : ""}<td class="sep"></td>${cellsFor("ndcg@20")}${isRun ? "<td class='sep'>" + sigCell(key, "ndcg@20") + "</td>" : ""}<td class="sep ep">${isRun ? (rec?.epochs ?? "") : (b?.epochs ?? "")}</td><td>${st}</td></tr>`.replace('<td class="sep"></td>', "");
   }
   const sub = isRun ? ["Baseline", "Wrapper", "Δ", "Significance"] : ["Baseline"];
   const hd = metric => sub.map((s, i) => `<th class="${i === 0 ? "sep" : ""}">${metric} ${s}</th>`).join("");
   put("results", `<table><thead><tr><th>Model</th>${hd("R@20")}${hd("N@20")}<th class="sep ep">Epochs</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`);
-  put("sumline", isRun ? `<span><b class="good">${nb}</b> significantly better</span><span><b>${nn}</b> not significant</span><span><b class="bad">${nw}</b> worse</span><span><b class="warn">${np}</b> pending</span><span class="mut">Holm-corrected Wilcoxon on Recall@20 (all cells with a result, every dataset; α=0.05)</span>` : '<span class="mut">Select a wrapper under “compare” to see wrapper vs baseline.</span>');
+  put("sumline", isRun ? `<span><b class="good">${nb}</b> significantly better</span><span><b>${nn}</b> not significant</span><span><b class="bad">${nw}</b> worse</span><span><b class="warn">${np}</b> pending</span><span class="mut">Holm-corrected Wilcoxon on Recall@20 (all cells with a result, every dataset; α=0.05)</span>` : '<span class="mut">Select a wrapper under "compare" to see wrapper vs baseline.</span>');
 }
 
 // ------------------------------------------------------------------ main loop
@@ -459,7 +459,7 @@ function connect() {
   if (es) es.close();
   es = new EventSource("/events" + (view.wrapper ? "?wrapper=" + encodeURIComponent(view.wrapper) : ""));
   es.onmessage = e => setSnap(JSON.parse(e.data));
-  es.onerror = () => { $("#conn").className = "dot bad"; $("#connt").textContent = "reconnecting…"; };
+  es.onerror = () => { $("#conn").className = "dot bad"; $("#connt").textContent = "reconnecting..."; };
 }
 setInterval(async () => {  // polling fallback if the stream stalls
   if (Date.now() - lastMsg > 9000) {

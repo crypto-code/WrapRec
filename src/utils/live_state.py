@@ -81,7 +81,8 @@ class LiveState:
             self.s = old
         else:
             self.s = {'session': session, 'started': time.time(), 'cells': {}}
-        self.s.update(wrapper=wrapper or 'raw', device=device_name, finished=False, pid=os.getpid())
+        self.s.update(wrapper=wrapper or 'raw', device=device_name, finished=False,
+                      pid=int(os.environ.get('CRAFT_RUN_PID') or os.getpid()))  # the run script when there is one
         cells = env_queue or queue
         # keep finished cells of this session, add the (rest of the) queue as pending
         self.s['queue'] = [{'key': k, 'dataset': k.split('/')[0], 'model': k.split('/')[1],
@@ -98,9 +99,12 @@ class LiveState:
         self._last_write = now
         self.s['updated'] = now
         tmp = self.path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(self.s, f)
-        os.replace(tmp, self.path)
+        try:
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.s, f)
+            os.replace(tmp, self.path)
+        except OSError:  # the live folder is scratch and may be gone (dashboard closed): training must go on
+            pass
 
     def _set_queue_status(self, key, kind):
         for q in self.s['queue']:
@@ -180,4 +184,5 @@ class LiveState:
         key = f"{record['dataset']}/{record['model']}"
         self.s['cells'][key] = {'record': record, 'status_kind': 'done', 'finished': time.time(), 'cached': True}
         self._set_queue_status(key, 'done')
+        self.s['finished'] = all(q['status'] in ('done', 'failed', 'skipped') for q in self.s['queue'])
         self.write(force=True)

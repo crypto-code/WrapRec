@@ -251,6 +251,10 @@ while [[ $# -gt 0 ]]; do
             DASHBOARD_PORT="$2"
             shift 2
             ;;
+        --keep-dashboard)
+            DASH_KEEP=1
+            shift
+            ;;
         --force_retrain)
             EXTRA_ARGS="$EXTRA_ARGS --force_retrain"
             shift
@@ -297,6 +301,7 @@ while [[ $# -gt 0 ]]; do
             echo "  -m, --models STR     Specific model(s) (e.g. 'FREEDOM', 'BM3', 'all', 'multimodal', 'cf')"
             echo "  -d, --datasets STR   Specific dataset(s) (e.g. 'sports', 'baby', 'all')"
             echo "  --no-dashboard       Do not start the live web dashboard (default: http://127.0.0.1:8765, --dashboard-port N)"
+            echo "                       After the runs it stays up until q / Ctrl-C (--keep-dashboard: also without a terminal)"
             echo "  --force_retrain      Ignore existing checkpoints and restart from epoch 0"
             echo "  --no_save_latest     Do not write the mid-run <M>-<ds>-<tag>-latest.pth. By default it is written each"
             echo "                       epoch so an interrupted run resumes, and deleted when the cell finishes (only -best.pth stays)"
@@ -361,12 +366,15 @@ done
 
 echo ""
 echo "=================================================================="
+STATUS=0
 if [ -n "$FAILED_RUNS" ]; then
     echo "  FAILED runs:$FAILED_RUNS (see the traceback above)"
-    echo "=================================================================="
-    exit 1
+    STATUS=1
+else
+    echo "  All baseline runs completed."
+    echo "  Reports updated: reports/baseline.md"
+    echo "  Next: ./run_improved.sh --wrapper trivial (or adapter, fusion, distill, roar)"
 fi
-echo "  All baseline runs completed."
-echo "  Reports updated: reports/baseline.md"
-echo "  Next: ./run_improved.sh --wrapper trivial (or adapter, fusion, distill, roar)"
 echo "=================================================================="
+if type dashboard_wait > /dev/null 2>&1; then dashboard_wait; fi   # stay up until q / Ctrl-C
+exit $STATUS

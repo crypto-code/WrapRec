@@ -60,10 +60,13 @@ def spawn_significance(wrapper, model, dataset, ckpt_dir, live_dir):
     base_ckpt = os.path.join(CUR_DIR, ckpt_dir, f"{model}-{dataset}-raw-best.pth")
     if not os.path.exists(base_ckpt):
         return
-    log = open(os.path.join(live_dir, 'significance.log'), 'a')
-    subprocess.Popen([sys.executable, os.path.join(CUR_DIR, 'scripts', 'eval_significance.py'), '--wrapper', wrapper,
-                      '-m', model, '-d', dataset, '--checkpoint_dir', os.path.join(CUR_DIR, ckpt_dir)],
-                     stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        log = open(os.path.join(live_dir, 'significance.log'), 'a')
+        subprocess.Popen([sys.executable, os.path.join(CUR_DIR, 'scripts', 'eval_significance.py'), '--wrapper', wrapper,
+                          '-m', model, '-d', dataset, '--checkpoint_dir', os.path.join(CUR_DIR, ckpt_dir)],
+                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    except OSError:  # live folder gone: the dashboard is closed, nothing to feed
+        pass
 
 
 def main():
@@ -220,6 +223,8 @@ def main():
             monitor.results_ledger.append(hist_rec)
             if live:
                 live.cached(hist_rec)
+                if wrapper:  # already-finished wrapped cell: make sure its paired test is stored (a no-op when current)
+                    spawn_significance(wrapper, model_name, dataset_name, args.checkpoint_dir, live.dir)
             continue
 
         monitor.start_job(dataset=dataset_name, model=model_name, total_epochs=args.epochs,
