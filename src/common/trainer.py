@@ -112,27 +112,23 @@ class Trainer(AbstractTrainer):
         self.beta = config["beta"]
 
     def _param_groups(self):
-        """All model parameters; fusion-wrapper scalars (`fusion_*`, see common/prior_fusion.py) get
-        their own group with lr `fusion_lr` and no weight decay. They act on z-scored scores, so their
-        step size is fixed rather than tied to the base model's lr (which spans 1e-5 to 1e-2 here).
-        Plain models yield a single group, identical to passing `model.parameters()`."""
-        fusion = [
-            p for n, p in self.model.named_parameters() if n.startswith("fusion_")
-        ]
-        if not fusion:
+        """Backbone parameters use the base lr / weight decay. Parameters owned by wrappers
+        (``model.wrapper_params()``, see src/wrappers/) form a second group with `wrapper_lr` / `wrapper_wd` when
+        those are set. Plain models yield a single group."""
+        wrapper_lr, wrapper_wd = self.config["wrapper_lr"], self.config["wrapper_wd"]
+        if not self.config["wrapper"] or (wrapper_lr is None and wrapper_wd is None):
             return self.model.parameters()
-        from common.prior_fusion import FUSION_DEFAULTS
-
-        rest = [
-            p for n, p in self.model.named_parameters() if not n.startswith("fusion_")
-        ]
-        lr = float(
-            self.config["fusion_lr"]
-            if self.config["fusion_lr"] is not None
-            else FUSION_DEFAULTS["fusion_lr"]
-        )
+        own_ids = {id(p) for p in self.model.wrapper_params()}
+        own = [p for p in self.model.parameters() if id(p) in own_ids]
+        rest = [p for p in self.model.parameters() if id(p) not in own_ids]
         groups = [{"params": rest}] if rest else []
-        return groups + [{"params": fusion, "lr": lr, "weight_decay": 0.0}]
+        if own:
+            groups.append({
+                "params": own,
+                "lr": float(wrapper_lr) if wrapper_lr is not None else self.learning_rate,
+                "weight_decay": float(wrapper_wd) if wrapper_wd is not None else self.weight_decay,
+            })
+        return groups
 
     def _build_optimizer(self):
         r"""Init the Optimizer
@@ -380,16 +376,7 @@ class Trainer(AbstractTrainer):
                     ckpt = torch.load(latest_ckpt_file, map_location=self.device)
                 is_converged = ckpt.get("converged", False)
                 ckpt_epoch = ckpt.get("epoch", 0)
-                want = self.config["alignment_hash"]
-                have = (ckpt.get("config") or {}).get("alignment_hash")
-
-                if want and have != want:
-                    # The OC-BASA features were re-exported since this checkpoint: train from scratch.
-                    self.logger.info(
-                        f"[RESUME] {latest_ckpt_file} was trained on alignment {have}, current is "
-                        f"{want}; starting fresh."
-                    )
-                elif is_converged or ckpt_epoch >= self.epochs - 1:
+                if is_converged or ckpt_epoch >= self.epochs - 1:
                     # Model already finished/converged
                     self.logger.info(
                         f"✨ [RESUME] Run for {model_name} on {dataset_name} ({mode_tag}) already completed at epoch {ckpt_epoch + 1}. Restoring best results."

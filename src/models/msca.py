@@ -42,10 +42,7 @@ class MSCA(GeneralRecommender):
         nn.init.xavier_uniform_(self.item_id_embedding.weight)
 
         dataset_path = os.path.abspath(config['data_path'] + config['dataset'])
-        image_adj_file = os.path.join(self.cache_dir(dataset_path), 'image_adj_{}_{}{}.pt'.format(
-            self.knn_k, self.is_sparse, self.feature_cache_suffix()))
-        text_adj_file = os.path.join(self.cache_dir(dataset_path), 'text_adj_{}_{}{}.pt'.format(
-            self.knn_k, self.is_sparse, self.feature_cache_suffix()))
+        self._dataset_path = dataset_path
         # '_cooc2': graph keeps only item pairs co-occurring > 1 times (official MSCA rule);
         # the legacy 'struct_adj_{k}.pt' cache was built without that filter and must not be reused.
         struct_adj_file = os.path.join(self.cache_dir(dataset_path), 'struct_adj_{}_cooc2.pt'.format(self.knn_k))
@@ -63,22 +60,9 @@ class MSCA(GeneralRecommender):
         # construct normalized modality-specific item-item matrix
         if self.v_feat is not None:
             self.image_embedding = nn.Embedding.from_pretrained(self.v_feat, freeze=False)
-            if os.path.exists(image_adj_file):
-                image_adj = torch.load(image_adj_file)
-            else:
-                image_adj = build_sim(self.image_embedding.weight.detach())
-                image_adj = build_knn_normalized_graph(image_adj, topk=self.knn_k, is_sparse=self.is_sparse, norm_type='sym')
-                torch.save(image_adj, image_adj_file)
-            self.image_original_adj = self.sparse_adj_to_device(image_adj)
         if self.t_feat is not None:
             self.text_embedding = nn.Embedding.from_pretrained(self.t_feat, freeze=False)
-            if os.path.exists(text_adj_file):
-                text_adj = torch.load(text_adj_file)
-            else:
-                text_adj = build_sim(self.text_embedding.weight.detach())
-                text_adj = build_knn_normalized_graph(text_adj, topk=self.knn_k, is_sparse=self.is_sparse, norm_type='sym')
-                torch.save(text_adj, text_adj_file)
-            self.text_original_adj = self.sparse_adj_to_device(text_adj)
+        self.rebuild_feature_graphs(use_cache=True)
 
         # define transformation layers
         if self.v_feat is not None:
@@ -103,6 +87,31 @@ class MSCA(GeneralRecommender):
         )
 
         self.restore_user_e, self.restore_item_e = None, None
+
+    def rebuild_feature_graphs(self, use_cache=False):
+        dataset_path = self._dataset_path
+        image_adj_file = os.path.join(self.cache_dir(dataset_path), 'image_adj_{}_{}{}.pt'.format(
+            self.knn_k, self.is_sparse, self.feature_cache_suffix()))
+        text_adj_file = os.path.join(self.cache_dir(dataset_path), 'text_adj_{}_{}{}.pt'.format(
+            self.knn_k, self.is_sparse, self.feature_cache_suffix()))
+        if self.v_feat is not None:
+            if use_cache and os.path.exists(image_adj_file):
+                image_adj = torch.load(image_adj_file)
+            else:
+                image_adj = build_sim(self.image_embedding.weight.detach())
+                image_adj = build_knn_normalized_graph(image_adj, topk=self.knn_k, is_sparse=self.is_sparse, norm_type='sym')
+                if use_cache:
+                    torch.save(image_adj, image_adj_file)
+            self.image_original_adj = self.sparse_adj_to_device(image_adj)
+        if self.t_feat is not None:
+            if use_cache and os.path.exists(text_adj_file):
+                text_adj = torch.load(text_adj_file)
+            else:
+                text_adj = build_sim(self.text_embedding.weight.detach())
+                text_adj = build_knn_normalized_graph(text_adj, topk=self.knn_k, is_sparse=self.is_sparse, norm_type='sym')
+                if use_cache:
+                    torch.save(text_adj, text_adj_file)
+            self.text_original_adj = self.sparse_adj_to_device(text_adj)
 
     def get_norm_adj_mat(self):
         R = self.interaction_matrix.tocsr()

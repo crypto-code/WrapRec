@@ -75,6 +75,12 @@ class MVGAE(GeneralRecommender):
         self.result_embed = nn.init.xavier_normal_(torch.rand((num_user + num_item, self.dim_x))).to(self.device)
         self._eval_embed = None  # deterministic (eval-mode) embeddings, rebuilt after every train/eval switch
 
+    def _apply_modal_features(self):
+        if self.v_feat is not None and hasattr(self, 'v_gcn'):
+            self.v_gcn.features = self.v_feat
+        if self.t_feat is not None and hasattr(self, 't_gcn'):
+            self.t_gcn.features = self.t_feat
+
     def pack_edge_index(self, inter_mat):
         rows = inter_mat.row
         cols = inter_mat.col + self.n_users

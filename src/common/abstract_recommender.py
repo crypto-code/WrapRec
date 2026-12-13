@@ -68,6 +68,22 @@ class AbstractRecommender(nn.Module):
         return super().__str__() + '\nTrainable parameters: {}'.format(params)
 
 
+class LiveEmbedding(nn.Module):
+    """Stand-in for ``nn.Embedding.from_pretrained`` whose ``.weight`` is a plain (possibly differentiable) tensor.
+
+    ``GeneralRecommender.set_modal_features`` swaps the modality embeddings of a backbone for this module, so models
+    that read ``self.image_embedding.weight`` / ``self.text_embedding.weight`` see the *current* (e.g. adapted)
+    features without any change to the model code. The weight is intentionally not a Parameter: whoever supplies it
+    (a wrapper) owns the gradient path and the optimiser entry."""
+
+    def __init__(self, weight):
+        super().__init__()
+        self.weight = weight
+
+    def forward(self, idx):
+        return self.weight[idx]
+
+
 class GeneralRecommender(AbstractRecommender):
     """This is a abstract general recommender. All the general model should implement this class.
     The base general recommender class provide the basic dataset and parameters information.
@@ -141,3 +157,68 @@ class GeneralRecommender(AbstractRecommender):
         elif sparse_adj.device != dense_mat.device:
             return torch.sparse.mm(sparse_adj.to(dense_mat.device), dense_mat)
         return torch.sparse.mm(sparse_adj, dense_mat)
+
+    # ------------------------------------------------------------------ wrapper hooks
+    # Defaults are generic; a backbone only overrides them when it keeps a *derived* copy of the features
+    # (``_apply_modal_features``) or builds item-item graphs from them (``rebuild_feature_graphs``).
+    @property
+    def modal_features(self):
+        """Features the backbone *effectively* reads, as ``{'v': image or None, 't': text or None}``.
+
+        Prefers the modality embedding table when the model has one (MMGCF/SLMRec normalise features there or
+        on load), so a wrapper that starts from the identity reproduces the backbone exactly."""
+        out = {}
+        for key, attr, emb in (('v', 'v_feat', 'image_embedding'), ('t', 't_feat', 'text_embedding')):
+            table = getattr(self, emb, None)
+            out[key] = table.weight.detach() if table is not None and hasattr(table, 'weight') else getattr(self, attr)
+        return out
+
+    def set_modal_features(self, feats):
+        """Make the backbone read ``feats`` ({'v': Tensor|None, 't': Tensor|None}) instead of its stored features.
+
+        Tensors may carry gradients; they are consumed as-is in the next forward pass."""
+        for key, attr, emb in (('v', 'v_feat', 'image_embedding'), ('t', 't_feat', 'text_embedding')):
+            new = feats.get(key)
+            if new is None:
+                continue
+            setattr(self, attr, new)
+            current = getattr(self, emb, None)
+            if isinstance(current, LiveEmbedding):
+                current.weight = new
+            elif isinstance(current, nn.Embedding):
+                setattr(self, emb, LiveEmbedding(new))
+        self._apply_modal_features()
+
+    def _apply_modal_features(self):
+        """Refresh derived holders of the features (e.g. a pre-built feature table). Default: nothing to refresh."""
+
+    def rebuild_feature_graphs(self, use_cache=False):
+        """Rebuild item-item graphs from the *current* features. ``use_cache=True`` (only the model's own
+        ``__init__`` passes it) allows the raw-feature disk cache; wrapper refreshes never touch it.
+        Default: the model has no feature graphs."""
+
+    def user_tables(self):
+        """User-ID tables a wrapper may condition on, as ``[(owner_module, attribute_name), ...]``.
+
+        Discovers the usual names on the model and on its ``v_gcn`` / ``t_gcn`` / ``id_gcn`` / ``c_gcn`` parts.
+        A table's first ``n_users`` rows are users (some models stack the item rows below them)."""
+        found = []
+        candidates = [(self, n) for n in ('user_embedding', 'u_embedding', 'user_id_embedding', 'user_text',
+                                          'user_image', 'embedding_user', 'id_embedding')]
+        for part in ('v_gcn', 't_gcn', 'id_gcn', 'c_gcn'):
+            sub = getattr(self, part, None)
+            if isinstance(sub, nn.Module):
+                candidates += [(sub, 'preference'), (sub, 'id_embedding')]
+        for owner, name in candidates:
+            obj = getattr(owner, name, None)
+            if isinstance(obj, nn.Embedding):
+                found.append((obj, 'weight'))
+                rows = obj.weight.shape[0]
+            elif isinstance(obj, nn.Parameter):
+                found.append((owner, name))
+                rows = obj.shape[0]
+            else:
+                continue
+            if rows not in (self.n_users, self.n_users + self.n_items):
+                found.pop()  # not a user-indexed table
+        return found

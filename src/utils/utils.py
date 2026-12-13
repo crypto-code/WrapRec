@@ -48,16 +48,26 @@ def get_model(model_name):
     return model_class
 
 
-def build_model(config, train_data, on_step=None):
-    r"""Instantiate `config['model']` on `train_data`. With `config['prior_fusion']` the model is
-    wrapped, unmodified, in `PriorFusionNetwork` (common/prior_fusion.py); otherwise it is returned
-    as is. The result is on `config['device']`."""
+def build_model(config, train_data):
+    r"""Instantiate `config['model']` on `train_data`. With `config['wrapper']` (``name`` or ``a+b``) the backbone
+    is wrapped left to right (``B(A(backbone))``, see src/wrappers/). The result is on `config['device']`."""
     model = get_model(config["model"])(config, train_data)
-    if config["prior_fusion"]:
-        from common.prior_fusion import wrap_with_prior
+    if config["wrapper"]:
+        from wrappers import WrapperNotSupported, get_wrapper, supports_stack, wrapper_names
 
-        model = wrap_with_prior(model, config, train_data, on_step=on_step)
-    return model.to(config["device"])
+        ok, why = supports_stack(config["wrapper"], model, config)
+        if not ok:
+            raise WrapperNotSupported(why)
+        model = model.to(config["device"])  # wrappers read the backbone's tensors while they are built
+        for name in wrapper_names(config["wrapper"]):
+            model = get_wrapper(name)(config, train_data, model).to(config["device"])
+        if any(p.requires_grad for p in model.parameters()):
+            config["req_training"] = True  # e.g. a wrapper that trains parameters around a non-gradient backbone
+    model = model.to(config["device"])
+    live = getattr(config["monitor"], "live", None)
+    if live is not None:
+        live.set_model(model)  # wrapper stack + backbone for the dashboard diagram
+    return model
 
 
 def get_trainer():

@@ -49,9 +49,7 @@ class PGL(GeneralRecommender):
         nn.init.xavier_uniform_(self.user_image.weight)
         nn.init.xavier_uniform_(self.user_text.weight)
 
-        dataset_path = os.path.abspath(config['data_path'] + config['dataset'])
-        mm_adj_file = os.path.join(self.cache_dir(dataset_path), 'mm_adj_freedomdsp_{}_{}{}.pt'.format(
-            self.knn_k, int(10 * self.mm_image_weight), self.feature_cache_suffix()))
+        self._dataset_path = os.path.abspath(config['data_path'] + config['dataset'])
 
         if self.v_feat is not None:
             self.image_embedding = nn.Embedding.from_pretrained(self.v_feat, freeze=False)
@@ -60,7 +58,14 @@ class PGL(GeneralRecommender):
             self.text_embedding = nn.Embedding.from_pretrained(self.t_feat, freeze=False)
             self.text_trs = nn.Linear(self.t_feat.shape[1], self.feat_embed_dim)
 
-        if os.path.exists(mm_adj_file):
+        self.rebuild_feature_graphs(use_cache=True)
+        drop_val = config['dropout'][0] if isinstance(config['dropout'], list) else config['dropout']
+        self.dropoutf = nn.Dropout(drop_val)
+
+    def rebuild_feature_graphs(self, use_cache=False):
+        mm_adj_file = os.path.join(self.cache_dir(self._dataset_path), 'mm_adj_freedomdsp_{}_{}{}.pt'.format(
+            self.knn_k, int(10 * self.mm_image_weight), self.feature_cache_suffix()))
+        if use_cache and os.path.exists(mm_adj_file):
             self.mm_adj = self.sparse_adj_to_device(torch.load(mm_adj_file))
         else:
             if self.v_feat is not None:
@@ -73,10 +78,9 @@ class PGL(GeneralRecommender):
                 self.mm_adj = self.mm_image_weight * image_adj + (1.0 - self.mm_image_weight) * text_adj
                 del text_adj
                 del image_adj
-            torch.save(self.mm_adj.cpu(), mm_adj_file)
+            if use_cache:
+                torch.save(self.mm_adj.cpu(), mm_adj_file)
             self.mm_adj = self.sparse_adj_to_device(self.mm_adj)
-        drop_val = config['dropout'][0] if isinstance(config['dropout'], list) else config['dropout']
-        self.dropoutf = nn.Dropout(drop_val)
 
     def sparse_mx_to_torch_sparse_tensor(self, sparse_mx):
         """Convert a scipy sparse matrix to a torch sparse tensor."""

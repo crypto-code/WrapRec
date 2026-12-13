@@ -73,49 +73,17 @@ class LATTICE(GeneralRecommender):
                 )
                 self.dropout_list.append(nn.Dropout(dropout_list[i]))
 
-        dataset_path = os.path.abspath(config["data_path"] + config["dataset"])
-        image_adj_file = os.path.join(
-            self.cache_dir(dataset_path),
-            "image_adj_{}{}.pt".format(self.knn_k, self.feature_cache_suffix()),
-        )
-        text_adj_file = os.path.join(
-            self.cache_dir(dataset_path),
-            "text_adj_{}{}.pt".format(self.knn_k, self.feature_cache_suffix()),
-        )
+        self._dataset_path = os.path.abspath(config["data_path"] + config["dataset"])
 
         if self.v_feat is not None:
             self.image_embedding = nn.Embedding.from_pretrained(
                 self.v_feat, freeze=False
             )
-            if os.path.exists(image_adj_file):
-                image_adj = torch.load(image_adj_file)
-                if not image_adj.is_sparse:
-                    image_adj = image_adj.to_sparse_coo().coalesce()
-            else:
-                from utils.utils import build_knn_sparse_laplacian
-
-                _, _, image_adj = build_knn_sparse_laplacian(
-                    self.image_embedding.weight.detach(), topk=self.knn_k
-                )
-                torch.save(image_adj.cpu(), image_adj_file)
-            self.image_original_adj = self.sparse_adj_to_device(image_adj)
-
         if self.t_feat is not None:
             self.text_embedding = nn.Embedding.from_pretrained(
                 self.t_feat, freeze=False
             )
-            if os.path.exists(text_adj_file):
-                text_adj = torch.load(text_adj_file)
-                if not text_adj.is_sparse:
-                    text_adj = text_adj.to_sparse_coo().coalesce()
-            else:
-                from utils.utils import build_knn_sparse_laplacian
-
-                _, _, text_adj = build_knn_sparse_laplacian(
-                    self.text_embedding.weight.detach(), topk=self.knn_k
-                )
-                torch.save(text_adj.cpu(), text_adj_file)
-            self.text_original_adj = self.sparse_adj_to_device(text_adj)
+        self.rebuild_feature_graphs(use_cache=True)
 
         if self.v_feat is not None:
             self.image_trs = nn.Linear(self.v_feat.shape[1], self.feat_embed_dim)
@@ -124,6 +92,44 @@ class LATTICE(GeneralRecommender):
 
         self.modal_weight = nn.Parameter(torch.Tensor([0.5, 0.5]))
         self.softmax = nn.Softmax(dim=0)
+
+    def rebuild_feature_graphs(self, use_cache=False):
+        from utils.utils import build_knn_sparse_laplacian
+
+        dataset_path = self._dataset_path
+        image_adj_file = os.path.join(
+            self.cache_dir(dataset_path),
+            "image_adj_{}{}.pt".format(self.knn_k, self.feature_cache_suffix()),
+        )
+        text_adj_file = os.path.join(
+            self.cache_dir(dataset_path),
+            "text_adj_{}{}.pt".format(self.knn_k, self.feature_cache_suffix()),
+        )
+        if self.v_feat is not None:
+            if use_cache and os.path.exists(image_adj_file):
+                image_adj = torch.load(image_adj_file)
+                if not image_adj.is_sparse:
+                    image_adj = image_adj.to_sparse_coo().coalesce()
+            else:
+                _, _, image_adj = build_knn_sparse_laplacian(
+                    self.image_embedding.weight.detach(), topk=self.knn_k
+                )
+                if use_cache:
+                    torch.save(image_adj.cpu(), image_adj_file)
+            self.image_original_adj = self.sparse_adj_to_device(image_adj)
+
+        if self.t_feat is not None:
+            if use_cache and os.path.exists(text_adj_file):
+                text_adj = torch.load(text_adj_file)
+                if not text_adj.is_sparse:
+                    text_adj = text_adj.to_sparse_coo().coalesce()
+            else:
+                _, _, text_adj = build_knn_sparse_laplacian(
+                    self.text_embedding.weight.detach(), topk=self.knn_k
+                )
+                if use_cache:
+                    torch.save(text_adj.cpu(), text_adj_file)
+            self.text_original_adj = self.sparse_adj_to_device(text_adj)
 
     def pre_epoch_processing(self):
         self.build_item_graph = True

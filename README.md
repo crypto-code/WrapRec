@@ -1,18 +1,6 @@
 # CRAFT-MMRec
 
-> **C**omplement-Space **R**ealignment with **A**daptive **F**requency-Conditioned **T**emporal Prior for backbone-agnostic multimodal recommendation. Every feature-using recommender is retrained from scratch on OC-BASA features only, wrapped in one network with a frozen closed-form temporal prior and a frequency-conditioned fusion gate.
-
-![CRAFT: cluster-aware OC-BASA features, temporal collective-EASE prior and the Freq-SAPF PriorFusionNetwork wrapper](images/CRAFT-Overview.png)
-
-## Overview
-
-CRAFT retrains every feature-using multimodal recommender from scratch in three stages:
-
-1. **Align** text and image features with train co-consumption using **OC-BASA** (*Orthogonal-Complement Behavioral Anchored Spectral Alignment*, `src/common/ocbasa_aligner.py`). The blend weight is per content direction, `β_k = β(1 - S_k2/S_12)`, so the dominant content direction is kept exactly. The behavior target is the within-cluster block of the train PPMI; the number of clusters K is learned on held-out train items (`K = 1` is global OC-BASA).
-2. **Build a prior**: a frozen, closed-form temporal collective-EASE item-item map from train interactions, their timing and the OC-BASA features (`src/common/prior_fusion.py`).
-3. **Fuse** the prior with each model's scores inside `PriorFusionNetwork` through **Freq-SAPF** (*Frequency-Conditioned Adaptive Score-Level Prior Fusion*): `S(u,i) = z_u(s(u,i)) + α_i · z_u(R_u W)_i`, with `α_i = softplus(b + ω·φ(f_i))` and `φ` a clipped log of the item's train frequency `f_i`. Only `b` and `ω` are learned; the gate starts at `α = 0.5`.
-
-BaPCA (top PPMI eigendirections inside the content subspace, no content blend) is an ablation baseline. Alignment choices (β, K, prior recipe) use held-out train items only; the epoch is chosen on validation and test is scored once. Whether the learned K beats global OC-BASA on test is not guaranteed by the probe and must be shown by the ablation.
+A small benchmark for multimodal recommenders, built on [MMRec](https://github.com/enoche/MMRec): the same backbone trained on its raw features (**baseline**) versus the same backbone inside a **wrapper** that is trained together with it from scratch (**improved**). Two scripts, two kinds of report.
 
 ## Data and models
 
@@ -25,15 +13,13 @@ Four Amazon 5-core datasets, with the benchmark's fixed train/validation/test sp
 | Clothing | 39,387 | 23,033 | 278,677 | 99.9693% |
 | Elec | 192,403 | 63,001 | 1,689,188 | 99.9861% |
 
-The experiment registry has 21 models: 17 that read item features (ItemKNNCBF, VBPR, GRCN, MGCN, MSCA, MVGAE, SLMRec, SMORE, MMGCN, FREEDOM, PGL, DualGNN, BM3, LGMRec, DRAGON, MMGCF, LATTICE) form the CRAFT sweep, and 4 ID-only baselines (BPR, LightGCN, LayerGCN, SELFCFED_LGN) are baselines only.
+The experiment registry has 21 models: 17 that read item features (ItemKNNCBF, VBPR, GRCN, MGCN, MSCA, MVGAE, SLMRec, SMORE, MMGCN, FREEDOM, PGL, DualGNN, BM3, LGMRec, DRAGON, MMGCF, LATTICE) are the wrapper sweep, and 4 ID-only baselines (BPR, LightGCN, LayerGCN, SELFCFED_LGN) are baselines only.
 
 ## Results
 
-### CRAFT: pending
+## Baseline results (Recall@20 / NDCG@20)
 
-### Raw baselines (Recall@20 / NDCG@20)
-
-Test results of the 21 models on raw features (`reports/baseline_report.md`, `reports/benchmark_history.json`, 84 records; Recall/NDCG@10/50 are in the report).
+Test results of the 21 models on raw features (`reports/baseline.md`, `reports/benchmark_history.json`, 84 records; Recall/NDCG@10/50 are in the report).
 
 | Model | Baby | Sports | Clothing | Elec |
 | :--- | :---: | :---: | :---: | :---: |
@@ -61,94 +47,84 @@ Test results of the 21 models on raw features (`reports/baseline_report.md`, `re
 
 **Raw checkpoints are not included.** `main.py` skips a baseline cell only when its history record *and* its `saved/<Model>-<dataset>-raw-best.pth` checkpoint exist, and the paired significance tests need those checkpoints. Without them `./run_baseline.sh` retrains the raw cells and replaces the shipped numbers with the new run (retraining is deterministic only up to hardware and seed); to reuse the shipped baseline, put the matching `saved/*-raw-*.pth` files into `saved/`.
 
-## Reproducing
+## Running
 
 ```bash
 pip install -r requirements.txt
 
-./run_baseline.sh -m all -d all     # raw baselines      -> reports/baseline_report.md
-./run_alignment.sh --bapca          # features + prior   -> reports/alignment_report.md
-./run_craft.sh                      # CRAFT training     -> reports/craft_report.md
-                                    #                       reports/improvement_significance.md
-./run_ablation.sh -m all -d all --resume       # ablation -> reports/ablation.md
-./run_all.sh                        # all four steps in order
+./run_baseline.sh -m all -d all                       # raw backbones           -> reports/baseline.md
+./run_improved.sh --wrapper trivial -m VBPR -d baby   # wrapped backbones       -> reports/trivial_results.md
+./run_improved.sh --wrapper adapter -m multimodal -d all
+./run_improved.sh --wrapper adapter+distill -m "MGCN FREEDOM" -d baby    # stacked wrappers, inner first
+./run_improved.sh --wrapper distill -m VBPR -d baby --cfg wrapper_kd_weight=0.3   # wrapper hyper-parameters
 
-python scripts/generate_report_figures.py      # figures  -> images/report_figures/
-python scripts/visualize_ocbasa_spaces.py      # feature-space figures -> images/ocbasa_feature_exploration/
-python scripts/build_dashboard.py              # refresh the data inlined in index.html
-
-./run_craft.sh -m "FREEDOM BM3" -d baby        # a subset
-./run_craft.sh --force_retrain                 # retrain cells that are already complete
-./run_ablation.sh -d baby --smoke              # 2-epoch wiring check of the ablation
+python scripts/eval_significance.py --wrapper adapter    # paired tests vs baseline -> reports/adapter_significance.md
 ```
 
-Every script has `--help` and picks its Python from `$VIRTUAL_ENV`, `./.venv`, `../.venv` or `python3`. They use `${var^^}` and so need bash >= 4 (Linux, or `brew install bash` on macOS).
+**Live dashboard.** Both run scripts start a web page (default `http://127.0.0.1:8765`, dark theme; `--dashboard-port N`, `--no-dashboard` to skip) that shows the queue, the cell being trained with its loss/validation/test curves, an auto-drawn data-flow diagram of the wrapper stack around the backbone (read from the live module tree, so new wrappers appear without extra code), and baseline vs wrapper results. After each finished wrapped cell a paired significance test runs in the background and fills in the table (`pending` until it finishes). The server is read-only and keeps running after the run ends; stop it with the `kill` command it prints. On a remote machine use `ssh -L 8765:127.0.0.1:8765 <host>`. It can also be started alone: `python scripts/dashboard.py`.
 
-| Step | Command | Main outputs |
-| :--- | :--- | :--- |
-| Baselines | `python main.py -m <models> -d <datasets>` | `saved/<Model>-<dataset>-raw-best.pth` |
-| Alignment | `python main.py --align -d all [--bapca] [--force]` | `data/<dataset>/craft/features/{text,image}_feat_ocbasa.npy` (+ `behavior_clusters.npy`), `craft/craft_features.json` (β, K, recipe), `craft/prior/craft_W_*` |
-| CRAFT | `python main.py --craft -m all -d all` | `saved/<Model>-<dataset>-craft-best.pth`, per-user dumps in `saved/per_user/` |
-| Ablation | `python main.py --ablation -d all -m all --resume` | `reports/ablation.md`, `reports/ablation_<dataset>.json` |
+`run_improved.sh` reads each cell's hyper-parameters from `run_baseline.sh --print-args`, so the wrapper is the only difference between a baseline and an improved cell. Both use the same trainer and evaluation protocol; finished cells are skipped (history + checkpoint), `--force_retrain` redoes them. Cells a wrapper cannot wrap (for example a trainable adapter around the non-gradient ItemKNNCBF) are listed as `SKIPPED` with the reason. The scripts need bash >= 4 (`brew install bash` on macOS) and pick their Python from `$VIRTUAL_ENV`, `./.venv`, `../.venv` or `python3`.
 
-Steps 1 and 2 are independent; step 3 needs step 2, and its significance tests need step 1's checkpoints. The ablation needs the matched raw/CRAFT history from steps 1 and 3 plus the current features/prior from step 2. Completed cells are skipped. Fusion options (`--cfg key=value`): `fusion_gate` (`freq`/`sapf`/`fixed`), `fusion_alpha` (initial α at φ = 0, default 0.5), `fusion_omega` (initial ω of the `freq` gate, default 0), `fusion_cphi` (clip of φ, default `log 30`), `fusion_lr` (default 0.01, own optimiser group) and `fusion_users` (caps users per fused batch for small devices).
+Reports use the HTML tables of `reports/baseline.md`; the wrapper report adds a "wrapper vs Baseline" section. Run state lives in `reports/benchmark_history.json` (key: dataset, model, feature mode = `raw` or the wrapper name); checkpoints are `saved/<Model>-<dataset>-<raw|wrapper>-best.pth` (`+` stays in the tag, `_` in the report file name). While a cell trains, `*-latest.pth` is written each epoch so an interrupted run resumes (`--no_save_latest` to disable).
 
-```bash
-python scripts/eval_significance.py -m all -d all --base raw --treat craft
+## Wrappers
+
+A wrapper is a `GeneralRecommender` that holds another `GeneralRecommender` (`self.backbone`) and decides the loss and the prediction. The trainer sees only the wrapper, so any backbone works unchanged.
+
+| Wrapper | What it does |
+| :--- | :--- |
+| `trivial` | calls the backbone as is; must reproduce the baseline exactly (parity control) |
+| `adapter` | per-modality low-rank residual adapter on the item features (zero-initialised, so step 0 equals the baseline); kNN graphs are rebuilt from the adapted features |
+| `fusion` | output-level fusion of the backbone scores with a content-head score (row z-scores, `wrapper_gamma`) |
+| `distill` | content head as a teacher: KL on non-train candidates strengthens the backbone; the deployed score is the backbone's |
+| `roar` | stand-alone: history pseudo-user (Mamba/GRU/mean), prototype bank, residual scorer with its own loss, validation-selected blend `c` (see `src/wrappers/roar.py`) |
+
+Stacking: `--wrapper a+b` builds `B(A(backbone))`; put input-side wrappers (`adapter`) first and output-side ones (`fusion`, `distill`) last. `roar` cannot be stacked.
+
+**Writing a wrapper** = one file in `src/wrappers/`:
+
+```python
+from wrappers import register_wrapper
+from wrappers.base import GeneralRecommenderWrapper
+
+@register_wrapper("mine")
+class Mine(GeneralRecommenderWrapper):
+    def __init__(self, config, dataloader, backbone):
+        super().__init__(config, dataloader, backbone)
+        self.head = nn.Linear(...)                 # parameters must exist now (the optimiser is built once)
+    def calculate_loss(self, interaction):         # scalar tensor, or a tuple summed by the trainer
+        return self.backbone.calculate_loss(interaction) + ...
+    def full_sort_predict(self, interaction):      # [batch, n_items] scores
+        return self.backbone.full_sort_predict(interaction)
 ```
 
-Generated features, caches and checkpoints are gitignored; the reports are committed.
-
-**Checkpoints.** Only `saved/<Model>-<dataset>-<raw|craft>-best.pth` is kept per finished cell (weights plus config and best metrics, no optimizer state). While a cell trains, `*-latest.pth` (weights plus Adam and scheduler state, about 2.5x larger) is written every epoch as the mid-run resume point, so an interrupted run continues from its last epoch instead of epoch 0. It is deleted automatically once the cell finishes (early stop or last epoch), and kept if the run is interrupted or diverges. Resume is automatic for baseline and CRAFT cells and is discarded if the OC-BASA features were re-exported since. Ablation cells resume only with `--resume`; a plain ablation run always retrains. Pass `--no_save_latest` (any run script, `./run_all.sh --no_save_latest` forwards it to every step) to skip the resume file, in which case an interrupted cell restarts from epoch 0.
-
-### Ablation arms
-
-Every arm changes one ingredient and is compared with the matched `raw` / `craft` cells:
-
-| Arm | Features | Prior wrapper / gate | Question |
-| :--- | :--- | :--- | :--- |
-| `raw` | raw | none | baseline (history) |
-| `ocbasa_only` | OC-BASA | none | what does the alignment alone give? check: not below `raw` for MMGCN and VBPR on any dataset |
-| `bapca_only` | BaPCA | none | does the content anchoring of OC-BASA matter? |
-| `raw_fixed` | raw | `α = 0.5` frozen | the prior without any learned gate |
-| `raw_sapf` | raw | one learned α (`fusion_gate=sapf`) | does learning α help? |
-| `raw_freqsapf` | raw | `α_i(f)` (`fusion_gate=freq`) | does conditioning on frequency help? |
-| `craft` | OC-BASA | `α_i(f)` | the full method (history) |
+It is picked up automatically (`--wrapper mine`). Hyper-parameters come from `self.hp("key", default)` and are set with `--cfg wrapper_key=value`; `supports(backbone, config)` can reject a backbone; `wrapper_params()` lists the wrapper's own parameters (optional `wrapper_lr` / `wrapper_wd` group). Backbones expose `set_modal_features`, `rebuild_feature_graphs` and `user_tables` so wrappers can change features or user tables without knowing the model.
 
 ## Repository layout
 
 ```
-|-- main.py                  # entry point: raw, --align, --craft, --ablation
-|-- run_baseline.sh          # step 1
-|-- run_alignment.sh         # step 2
-|-- run_craft.sh             # step 3 + significance
-|-- run_ablation.sh          # step 4
-|-- run_all.sh               # steps 1-4
-|-- index.html               # interactive dashboard (data inlined by scripts/build_dashboard.py)
-|-- scripts/
-|   |-- eval_fusion.py       # alignment driver (called by --align)
-|   |-- eval_significance.py # per-user dumps and paired tests
-|   |-- ablation.py          # ablation arms (standalone too)
-|   |-- generate_report_figures.py
-|   |-- visualize_ocbasa_spaces.py
-|   |-- build_dashboard.py
-|-- reports/                 # baseline report and history (CRAFT reports are written here)
-|-- images/                  # CRAFT overview figure (.drawio source + .png)
+|-- main.py                  # entry point: baseline, or --wrapper NAME
+|-- run_baseline.sh          # raw backbones + the per-cell hyper-parameter registry
+|-- run_improved.sh          # wrapped backbones
+|-- scripts/eval_significance.py   # per-user dumps and paired tests, baseline vs wrapper
+|-- scripts/dashboard.py + dashboard.html   # live web dashboard (stdlib server, single page)
+|-- scripts/start_dashboard.sh     # sourced by the run scripts to launch it
+|-- scripts/fonts/                 # bundled Ubuntu font (Ubuntu Font Licence, UFL.txt)
+|-- reports/                 # baseline.md, <wrapper>_results.md, <wrapper>_significance.md, benchmark_history.json
+|-- images/                  # upstream MMRec figure and logo
 |-- evaluation/              # upstream MMRec reference results
-|-- data/                    # datasets (gitignored); data/<ds>/ keeps only the raw files, generated ones go to
-|                            #   data/<ds>/craft/ (features/, prior/, craft_features.json) and data/<ds>/cache/ (kNN graphs)
+|-- data/                    # datasets (gitignored); data/<ds>/cache/ holds kNN graphs
 |-- saved/                   # checkpoints and per-user metrics (gitignored)
 |-- src/
-|   |-- common/              # ocbasa_aligner.py, prior_fusion.py, trainer.py, ...
+|   |-- wrappers/            # GeneralRecommenderWrapper, the registry and the wrappers
+|   |-- common/              # trainer, GeneralRecommender, losses, encoders
 |   |-- configs/             # YAML configurations
-|   |-- models/              # model implementations (unchanged by the CRAFT pipeline)
-|   |-- utils/               # data loading, evaluation, model builder, UI
+|   |-- models/              # backbones
+|   |-- utils/               # data loading, evaluation, model builder, terminal UI
 |-- requirements.txt
 |-- LICENSE
 ```
 
-`images/CRAFT-Overview.drawio` is the editable source of the overview figure (hand-edited in draw.io, with a few embedded icon images; re-export with `drawio -x -f png -s 3 -o images/CRAFT-Overview.png images/CRAFT-Overview.drawio`); `images/MMRec.png` is the upstream MMRec framework figure.
-
 ## License
 
-MIT, see [LICENSE](LICENSE). Built on [MMRec](https://github.com/enoche/MMRec) (*Zhou et al., arXiv:2302.04473*); the prior builds on EASE (*Steck, WWW 2019*) and collective EASE (*Jeunen et al., RecSys 2020*).
+MIT, see [LICENSE](LICENSE). Built on [MMRec](https://github.com/enoche/MMRec) (*Zhou et al., arXiv:2302.04473*).

@@ -64,8 +64,7 @@ class DRAGON(GeneralRecommender):
         else:
             self.user_graph_dict = np.load(user_graph_path, allow_pickle=True).item()
 
-        mm_adj_file = os.path.join(self.cache_dir(dataset_path), 'mm_adj_{}{}.pt'.format(
-            self.knn_k, self.feature_cache_suffix()))
+        self._dataset_path = dataset_path
 
         if self.v_feat is not None:
             self.image_embedding = nn.Embedding.from_pretrained(self.v_feat, freeze=False)
@@ -74,21 +73,7 @@ class DRAGON(GeneralRecommender):
             self.text_embedding = nn.Embedding.from_pretrained(self.t_feat, freeze=False)
             self.text_trs = nn.Linear(self.t_feat.shape[1], self.feat_embed_dim)
 
-        if os.path.exists(mm_adj_file):
-            self.mm_adj = self.sparse_adj_to_device(torch.load(mm_adj_file))
-        else:
-            if self.v_feat is not None:
-                indices, image_adj = self.get_knn_adj_mat(self.image_embedding.weight.detach())
-                self.mm_adj = image_adj
-            if self.t_feat is not None:
-                indices, text_adj = self.get_knn_adj_mat(self.text_embedding.weight.detach())
-                self.mm_adj = text_adj
-            if self.v_feat is not None and self.t_feat is not None:
-                self.mm_adj = self.mm_image_weight * image_adj + (1.0 - self.mm_image_weight) * text_adj
-                del text_adj
-                del image_adj
-            torch.save(self.mm_adj.cpu(), mm_adj_file)
-            self.mm_adj = self.sparse_adj_to_device(self.mm_adj)
+        self.rebuild_feature_graphs(use_cache=True)
 
         # packing interaction in training into edge_index
         train_interactions = dataset.inter_matrix(form='coo').astype(np.float32)
@@ -161,6 +146,26 @@ class DRAGON(GeneralRecommender):
         self.user_graph = User_Graph_sample(num_user, 'add', self.dim_latent)
 
         self.result_embed = None
+
+    def rebuild_feature_graphs(self, use_cache=False):
+        mm_adj_file = os.path.join(self.cache_dir(self._dataset_path), 'mm_adj_{}{}.pt'.format(
+            self.knn_k, self.feature_cache_suffix()))
+        if use_cache and os.path.exists(mm_adj_file):
+            self.mm_adj = self.sparse_adj_to_device(torch.load(mm_adj_file))
+        else:
+            if self.v_feat is not None:
+                indices, image_adj = self.get_knn_adj_mat(self.image_embedding.weight.detach())
+                self.mm_adj = image_adj
+            if self.t_feat is not None:
+                indices, text_adj = self.get_knn_adj_mat(self.text_embedding.weight.detach())
+                self.mm_adj = text_adj
+            if self.v_feat is not None and self.t_feat is not None:
+                self.mm_adj = self.mm_image_weight * image_adj + (1.0 - self.mm_image_weight) * text_adj
+                del text_adj
+                del image_adj
+            if use_cache:
+                torch.save(self.mm_adj.cpu(), mm_adj_file)
+            self.mm_adj = self.sparse_adj_to_device(self.mm_adj)
 
     def get_knn_adj_mat(self, mm_embeddings):
         context_norm = F.normalize(mm_embeddings, p=2, dim=-1)

@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRAFT-MMRec · live</title>
+<style>
+@font-face { font-family: "Ubuntu"; font-weight: 400; font-style: normal; font-display: swap; src: local("Ubuntu"), url(/fonts/ubuntu-400.woff2) format("woff2"); }
+@font-face { font-family: "Ubuntu"; font-weight: 500; font-style: normal; font-display: swap; src: local("Ubuntu"), url(/fonts/ubuntu-500.woff2) format("woff2"); }
+@font-face { font-family: "Ubuntu"; font-weight: 700; font-style: normal; font-display: swap; src: local("Ubuntu"), url(/fonts/ubuntu-700.woff2) format("woff2"); }
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,.10); --wash: rgba(11,11,11,.04);
+  --wrap: #2a78d6; --valid: #eb6834; --base: #898781; --loss: #1baf7a;
+  --good: #0ca30c; --good-text: #006300; --warn: #fab219; --bad: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,.10); --wash: rgba(255,255,255,.05);
+    --wrap: #3987e5; --valid: #d95926; --base: #898781; --loss: #199e70; --good-text: #0ca30c;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface: #1a1a19; --ink: #f0efec; --ink2: #c3c2b7; --muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,.10); --wash: rgba(255,255,255,.05);
+  --wrap: #3987e5; --valid: #d95926; --base: #898781; --loss: #199e70; --good-text: #0ca30c;
+}
+* { box-sizing: border-box; }
+html { font-size: clamp(13px, 0.35vw + 9px, 17px); }  /* scales the whole page with the window */
+svg text { font-family: Ubuntu, system-ui, sans-serif; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 1rem/1.45 Ubuntu, system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 5; }
+#runchips { display: inline-flex; gap: 6px; align-items: center; }
+header h1 { font-size: 1.154rem; margin: 0; letter-spacing: .2px; }
+header .sp { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--wash); font-size: 0.923rem; white-space: nowrap; }
+.chip.wrap { border-color: var(--wrap); color: var(--wrap); font-weight: 500; }
+.chip.raw { color: var(--ink2); font-weight: 500; }
+.arrow { color: var(--muted); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.dot.live { background: var(--good); box-shadow: 0 0 0 0 rgba(12,163,12,.6); animation: pulse 1.6s infinite; }
+.dot.bad { background: var(--bad); }
+@keyframes pulse { 70% { box-shadow: 0 0 0 7px rgba(12,163,12,0); } 100% { box-shadow: 0 0 0 0 rgba(12,163,12,0); } }
+select, button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+button:hover, select:hover { background: var(--wash); }
+main { display: grid; grid-template-columns: clamp(210px, 17vw, 300px) minmax(0, 1fr); gap: 14px; padding: 14px clamp(10px, 1.6vw, 28px) 40px; max-width: 2300px; margin: 0 auto; align-items: start; }
+#queue { position: sticky; top: 58px; max-height: calc(100vh - 72px); overflow-y: auto; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
+.card h2 { font-size: 0.846rem; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin: 0 0 8px; font-weight: 500; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.stack { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.two { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+@media (max-width: 1250px) { .two { grid-template-columns: 1fr; } }
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; }
+  #queue { position: static; max-height: 260px; }
+  #queue .q-grp { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0 8px; }
+  header { position: static; padding: 8px 12px; }
+}
+@media (max-width: 700px) { .ep { display: none; } .now { grid-template-columns: repeat(2, minmax(0, 1fr)); } .title { font-size: 1.2rem; } }
+.charts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+@media (max-width: 1250px) and (min-width: 640px) { .charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+#diagram { overflow-x: auto; }
+#diagram svg { min-width: 560px; }
+td:first-child, th:first-child { position: sticky; left: 0; background: var(--surface); z-index: 1; }
+tr.cur td:first-child, tr:hover td:first-child { background: var(--wash); }
+/* queue */
+.bar { height: 6px; background: var(--wash); border-radius: 3px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--wrap); transition: width .4s; }
+.q-ds { margin: 10px 0 3px; font-weight: 500; color: var(--ink2); font-size: 0.923rem; }
+.q-item { display: flex; align-items: center; gap: 7px; padding: 3px 6px; border-radius: 6px; cursor: pointer; }
+.q-item:hover { background: var(--wash); }
+.q-item.sel { background: var(--wash); outline: 1px solid var(--wrap); }
+.q-item .ic { width: 16px; text-align: center; flex: none; }
+.q-item .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-item .dl { font-variant-numeric: tabular-nums; font-size: 0.923rem; }
+.spin { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--wrap); border-right-color: transparent; border-radius: 50%; animation: sp .8s linear infinite; }
+@keyframes sp { to { transform: rotate(360deg); } }
+.good { color: var(--good-text); } .bad { color: var(--bad); } .mut { color: var(--muted); } .warn { color: #b27700; }
+:root[data-theme="dark"] .warn { color: var(--warn); }
+/* now card */
+.now { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px 16px; margin-top: 8px; }
+.kpi .l { font-size: 0.846rem; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+.kpi .v { font-size: 1.538rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.kpi .s { font-size: 0.885rem; color: var(--ink2); }
+.title { font-size: 1.385rem; font-weight: 700; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.banner { padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--wash); color: var(--ink2); }
+.banner.warn { border-color: var(--warn); }
+/* diagram + charts */
+svg text { font-family: inherit; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 0.923rem; color: var(--ink2); margin-top: 4px; }
+.legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+.losschips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; color: var(--ink2); }
+#tip { position: fixed; pointer-events: none; z-index: 20; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 4px 14px rgba(0,0,0,.18); border-radius: 8px; padding: 6px 9px; font-size: 0.923rem; display: none; max-width: 300px; font-variant-numeric: tabular-nums; }
+.flow { stroke-dasharray: 5 5; }
+.flow.run { animation: dash .8s linear infinite; }
+@keyframes dash { to { stroke-dashoffset: -10; } }
+.pulse { animation: glow 1.6s ease-in-out infinite; }
+@keyframes glow { 50% { opacity: .55; } }
+/* table */
+.tabs { display: inline-flex; gap: 4px; }
+.tab { padding: 2px 10px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; background: var(--surface); text-transform: none; letter-spacing: 0; font-size: 0.923rem; color: var(--ink2); }
+.tab.on { background: var(--wrap); color: #fff; border-color: var(--wrap); }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { padding: 5px 9px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--muted); font-weight: 500; font-size: 0.846rem; text-transform: uppercase; letter-spacing: .4px; }
+th:first-child, td:first-child { text-align: left; }
+tr.cur td { background: var(--wash); }
+tr:hover td { background: var(--wash); }
+td.sep, th.sep { border-left: 1px solid var(--grid); }
+.sum { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 8px; }
+.empty { color: var(--muted); padding: 16px 0; text-align: center; }
+.tw { overflow-x: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CRAFT-MMRec <span class="mut">· live</span></h1>
+  <span id="runchips"></span>
+  <span class="chip" id="sess"></span>
+  <span class="chip" id="dev"></span>
+  <span class="sp"></span>
+  <label class="mut">compare <select id="wsel"></select></label>
+  <button id="theme" title="toggle light / dark">◐</button>
+  <span class="chip"><span class="dot" id="conn"></span><span id="connt">connecting…</span></span>
+</header>
+<main>
+  <aside class="card" id="queue"></aside>
+  <div class="stack">
+    <section class="card" id="now"></section>
+    <div class="two">
+      <section class="card"><h2><span>Model</span><span id="viewing" class="mut" style="text-transform:none;letter-spacing:0"></span></h2><div id="diagram"></div><div id="lossrow" class="losschips"></div></section>
+      <section class="card">
+        <h2><span>Training curves</span></h2>
+        <div class="charts"><div><div id="chartA"></div><div id="legA" class="legend"></div></div>
+        <div><div id="chartB"></div><div id="legB" class="legend"></div></div></div>
+      </section>
+    </div>
+    <section class="card"><h2><span id="restitle">Results</span><span class="tabs" id="dstabs"></span></h2><div id="sumline" class="sum"></div><div class="tw" id="results"></div></section>
+  </div>
+</main>
+<div id="tip"></div>
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const f4 = x => x == null || isNaN(x) ? "–" : Number(x).toFixed(4);
+const pct = r => r == null || !isFinite(r) ? "–" : (r >= 0 ? "+" : "−") + Math.abs(r * 100).toFixed(2) + "%";
+const fmtP = p => p == null ? "–" : p < 1e-4 ? "<1e-4" : p.toFixed(4);
+const dur = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + "h " : "") + (h || m ? m + "m " : "") + (s % 60) + "s"; };
+const nfmt = n => n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n);
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const cache = new Map();  // element id -> last html (skip identical re-renders)
+function put(id, html) { if (cache.get(id) !== html) { cache.set(id, html); $("#" + id).innerHTML = html; } }
+
+let snap = null, lastMsg = 0, es = null;
+const view = { wrapper: null, cell: null, ds: null, extra: {} };  // extra: fetched curves for inspected cells
+
+// ------------------------------------------------------------------ data access
+function recFor(key) {  // the wrapper-side record of a cell: finished-this-session beats stored history
+  const c = snap.state.cells?.[key];
+  if (c && c.record && snap.wrapper === snap.state.wrapper) return c.record;
+  return snap.results[key] || null;
+}
+function verdict(key, metric) {
+  const s = snap.significance[key]?.[metric];
+  if (!s) return null;
+  const p = s.p_holm ?? s.p_wilcoxon;
+  return { p, rel: s.rel, ci: s.rel_ci, kind: p < 0.05 ? (s.rel > 0 ? "better" : "worse") : "ns", s };
+}
+const isDone = st => /CONVERGED|COMPLETED/.test(st || "");
+function queueItems() {
+  const q = (snap.state.queue || []).slice();
+  const known = new Set(q.map(x => x.key));
+  if (snap.wrapper !== snap.state.wrapper) {  // viewing another wrapper's stored results: list its cells
+    for (const k of Object.keys(snap.results)) if (!known.has(k)) q.push({ key: k, dataset: k.split("/")[0], model: k.split("/")[1], status: "done", stored: true });
+  }
+  return q;
+}
+
+// ------------------------------------------------------------------ header + queue
+function renderHeader() {
+  const st = snap.state, w = st.wrapper || "raw";
+  put("runchips", w === "raw" ? `<span class="chip raw">baseline · raw features</span>` :
+    w.split("+").map(x => `<span class="chip wrap">${esc(x)}</span>`).join('<span class="arrow">→</span>') +
+    (w.includes("+") ? `<span class="mut">(inner → outer)</span>` : ""));
+  $("#sess").textContent = st.session ? "session " + st.session : "no session yet";
+  $("#dev").textContent = st.device || "device ?";
+  const sel = $("#wsel"), opts = ["", ...snap.modes.filter(m => m !== "raw")];
+  if (snap.wrapper !== "raw" && !opts.includes(snap.wrapper)) opts.push(snap.wrapper);
+  const html = opts.map(o => `<option value="${esc(o)}" ${((view.wrapper || "") === o) ? "selected" : ""}>${o ? esc(o) : "current run"}</option>`).join("");
+  if (sel.dataset.h !== html) { sel.dataset.h = html; sel.innerHTML = html; }
+}
+function qIcon(s) { return { pending: '<span class="mut">○</span>', running: '<span class="spin"></span>', done: '<span class="good">✓</span>', failed: '<span class="bad">✗</span>', skipped: '<span class="mut">⊘</span>' }[s] || "○"; }
+function renderQueue() {
+  const q = queueItems(), done = q.filter(x => ["done", "failed", "skipped"].includes(x.status)).length;
+  const byDs = {};
+  q.forEach(x => (byDs[x.dataset] = byDs[x.dataset] || []).push(x));
+  const run = snap.state.wrapper !== "raw" || view.wrapper;
+  let h = `<h2><span>Queue</span><span>${done}/${q.length}</span></h2><div class="bar"><i style="width:${q.length ? 100 * done / q.length : 0}%"></i></div>`;
+  for (const ds of Object.keys(byDs)) {
+    h += `<div class="q-ds">${esc(ds)}</div><div class="q-grp">`;
+    for (const x of byDs[ds]) {
+      let dl = "";
+      const rec = recFor(x.key), b = snap.baseline[x.key];
+      if (x.status === "done" && rec) {
+        if (run && b) { const r = (rec["recall@20"] - b["recall@20"]) / Math.max(b["recall@20"], 1e-12); dl = `<span class="${r >= 0 ? "good" : "bad"}">${r >= 0 ? "▲" : "▼"} ${pct(r).slice(1)}</span>`; }
+        else dl = f4(rec["recall@20"]);
+      } else if (x.status === "skipped") dl = '<span class="mut">skipped</span>';
+      else if (x.status === "failed") dl = '<span class="bad">failed</span>';
+      h += `<div class="q-item ${view.cell === x.key ? "sel" : ""}" data-key="${esc(x.key)}" data-st="${x.status}"><span class="ic">${qIcon(x.status)}</span><span class="nm">${esc(x.model)}</span><span class="dl">${dl}</span></div>`;
+    }
+    h += "</div>";
+  }
+  if (!q.length) h += '<div class="empty">No run yet.<br>Start ./run_baseline.sh or ./run_improved.sh.</div>';
+  h += `<div class="mut" style="margin-top:10px;font-size:11.5px">▲▼ = test Recall@20 vs baseline.<br>Click a cell to inspect it.</div>`;
+  put("queue", h);
+}
+
+// ------------------------------------------------------------------ now card
+function current() { return snap.state.current; }
+function inspected() {  // {key, model, dataset, curve, graph, live}
+  const c = current();
+  if (!view.cell || (c && view.cell === c.key)) return c ? { ...c, live: true } : null;
+  const x = view.extra[view.cell + "|" + snap.wrapper];
+  const [dataset, model] = view.cell.split("/");
+  return { key: view.cell, dataset, model, curve: x?.curve || [], graph: x?.graph || null, live: false, loading: !x };
+}
+function renderNow() {
+  const st = snap.state, c = current();
+  let h = "";
+  const stalled = c && !snap.alive;
+  if (!st.session) h = '<div class="empty">Waiting for a run…<br>Start <code>./run_baseline.sh</code> or <code>./run_improved.sh --wrapper trivial</code>.</div>';
+  else if (!c) {
+    const nPend = (st.queue || []).filter(x => x.status === "pending").length;
+    h = `<h2><span>Now training</span></h2><div class="banner">${st.finished ? "✓ Run finished." : nPend ? "Between cells… the next one starts shortly." : "Idle."}${snap.alive ? "" : ' <span class="mut">(training process is not running)</span>'}</div>`;
+  } else {
+    const done = Math.max(0, c.epoch - 1) + (c.total_batches ? c.batch / c.total_batches : 0);
+    const el = (snap.server_time - c.started);
+    const best = c.curve.length ? c.curve.reduce((a, b) => (b.valid > a.valid ? b : a)) : null;
+    const since = best ? c.curve[c.curve.length - 1].epoch - best.epoch : 0;
+    const b = snap.baseline[c.key], bt = b?.["recall@20"], cur = c.best_test?.["recall@20"];
+    const rel = bt && cur != null ? (cur - bt) / bt : null;
+    h = `<h2><span>Now training</span><span>${stalled ? '<span class="bad">● process not running</span>' : c.phase === "eval" ? "● evaluating" : "● training"}</span></h2>
+      <div class="title"><span>${esc(c.model)}</span><span class="mut">on</span><span>${esc(c.dataset)}</span>
+      <span class="chip ${st.wrapper === "raw" ? "raw" : "wrap"}">${st.wrapper === "raw" ? "raw backbone" : esc(st.wrapper)}</span></div>
+      <div class="bar" style="margin:10px 0 2px"><i style="width:${c.total_batches ? 100 * c.batch / c.total_batches : 0}%"></i></div>
+      <div class="mut" style="font-size:11.5px">epoch ${c.epoch} · batch ${c.batch}/${c.total_batches || "?"} (up to ${c.total_epochs} epochs, early stopping)</div>
+      <div class="now">
+        <div class="kpi"><div class="l">batch loss</div><div class="v">${c.loss == null ? "–" : c.loss.toFixed(4)}</div><div class="s">${c.epoch_sec ? c.epoch_sec + " s / epoch" : ""}</div></div>
+        <div class="kpi"><div class="l">best valid R@20</div><div class="v">${f4(c.best_valid)}</div><div class="s">${best ? `epoch ${best.epoch}${since ? ` · ${since} ago` : " · now"}` : ""}</div></div>
+        <div class="kpi"><div class="l">test R@20 at best</div><div class="v">${f4(cur)}</div><div class="s">${rel != null ? `<span class="${rel >= 0 ? "good" : "bad"}">${rel >= 0 ? "▲" : "▼"} ${pct(rel).slice(1)}</span> vs baseline ${f4(bt)}` : bt ? "baseline " + f4(bt) : ""}</div></div>
+        <div class="kpi"><div class="l">test N@20 at best</div><div class="v">${f4(c.best_test?.["ndcg@20"])}</div><div class="s">${b ? "baseline " + f4(b["ndcg@20"]) : ""}</div></div>
+        <div class="kpi"><div class="l">elapsed</div><div class="v">${dur(el)}</div><div class="s">${done ? "≈ " + dur(el / Math.max(done, 1e-6)) + " / epoch" : ""}</div></div>
+      </div>`;
+  }
+  put("now", h);
+}
+
+// ------------------------------------------------------------------ model diagram (auto from the live module tree)
+function diagram() {
+  const v = inspected(), g = v?.graph;
+  if (!v) return { html: '<div class="empty">The model diagram appears when a cell starts.</div>', loss: "" };
+  if (!g || g.error) return { html: `<div class="empty">${v.loading ? "loading…" : g ? esc(g.error) : "building model…"}</div>`, loss: "" };
+  const run = v.live && snap.alive;
+  const lv = g.levels.slice();  // outermost first
+  const inputs = lv.filter(l => l.side !== "output");  // data → outermost … innermost → backbone
+  const outputs = lv.filter(l => l.side === "output" || l.side === "both").reverse();  // backbone → innermost … outermost → scores
+  const feats = Object.entries(g.backbone.features || {});
+  const nodes = [{ k: "data", title: "Data", sub: "user–item graph", chips: feats.map(([n, s]) => `${n} [${s.join("×")}]`), c: "var(--muted)" }];
+  for (const l of inputs) nodes.push({ k: "w", title: l.name, sub: l.side === "none" ? "pass-through" : l.side === "both" ? "feat. + scores" : "features", chips: l.modules, params: l.params, c: "var(--wrap)", dashed: l.side === "none" });
+  nodes.push({ k: "b", title: g.backbone.name, sub: "backbone", params: g.backbone.params, chips: [], c: "var(--loss)" });
+  for (const l of outputs) nodes.push({ k: "w", title: l.name, sub: l.side === "both" ? "score side" : "scores / loss", chips: l.side === "both" ? [] : l.modules, params: l.side === "both" ? null : l.params, c: "var(--wrap)", link: l.side === "both" ? l.name : null });
+  nodes.push({ k: "out", title: "Top-K scores", sub: "full-sort ranking", chips: [], c: "var(--muted)" });
+  const W = 118, H = 84, GAP = 46, X0 = 8, Y0 = 18;
+  const rowH = 20, maxChips = Math.max(...nodes.map(n => n.chips.length), 0);
+  const tot = X0 * 2 + nodes.length * W + (nodes.length - 1) * GAP, svgH = Y0 + H + 14 + maxChips * rowH + 26;
+  let s = `<svg viewBox="0 0 ${tot} ${svgH}" width="100%" role="img" aria-label="model data flow">
+    <defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--axis)"/></marker></defs>`;
+  const bi = nodes.findIndex(n => n.k === "b");
+  nodes.forEach((n, i) => {
+    const x = X0 + i * (W + GAP), cy = Y0 + H / 2;
+    if (i) s += `<line class="flow ${run ? "run" : ""}" x1="${x - GAP + 3}" y1="${cy}" x2="${x - 3}" y2="${cy}" stroke="var(--axis)" stroke-width="2" marker-end="url(#ah)"/>
+      <text x="${x - GAP / 2}" y="${cy - 8}" text-anchor="middle" font-size="10" fill="var(--muted)">${i <= bi ? "feat." : "scores"}</text>`;
+    const active = run && n.k === "b";
+    s += `<g ${active ? 'class="pulse"' : ""}><rect x="${x}" y="${Y0}" width="${W}" height="${H}" rx="10" fill="var(--surface)" stroke="${n.c}" stroke-width="${n.k === "w" ? 2 : 1.5}" ${n.dashed ? 'stroke-dasharray="5 4"' : ""}/>
+      <rect x="${x}" y="${Y0}" width="6" height="${H}" rx="3" fill="${n.c}"/>
+      <text x="${x + 16}" y="${Y0 + 26}" font-size="13.5" font-weight="700" fill="var(--ink)">${esc(n.title.length > 13 ? n.title.slice(0, 12) + "…" : n.title)}</text>
+      <text x="${x + 16}" y="${Y0 + 44}" font-size="11" fill="var(--ink2)">${esc(n.sub)}</text>
+      ${n.params != null ? `<text x="${x + 16}" y="${Y0 + 64}" font-size="11" fill="var(--muted)">${nfmt(n.params)} params</text>` : ""}</g>`;
+    n.chips.forEach((c, j) => { s += `<text x="${x + 6}" y="${Y0 + H + 18 + j * rowH}" font-size="11" fill="var(--ink2)">▸ ${esc(c.length > 20 ? c.slice(0, 19) + "…" : c)}</text>`; });
+  });
+  // dashed link between the two sides of a 'both' wrapper
+  nodes.forEach((n, i) => {
+    if (!n.link) return;
+    const j = nodes.findIndex(m => m.k === "w" && m.title === n.link && !m.link);
+    if (j < 0) return;
+    const x1 = X0 + j * (W + GAP) + W / 2, x2 = X0 + i * (W + GAP) + W / 2, y = Y0 - 4;
+    s += `<path d="M${x1} ${y} Q${(x1 + x2) / 2} ${y - 22} ${x2} ${y}" fill="none" stroke="var(--wrap)" stroke-width="1.5" stroke-dasharray="3 3"/>`;
+  });
+  s += "</svg>";
+  const last = v.curve?.length ? v.curve[v.curve.length - 1].loss : null;
+  const tr = g.levels.reduce((a, l) => a + l.params, 0);
+  const loss = `<span>Loss = ${last && last.length > 1 ? last.map((x, i) => `<span class="chip">term ${i + 1}: ${x.toFixed(4)}</span>`).join(" + ") : last ? `<span class="chip">${last[0].toFixed(4)}</span>` : "backbone loss" + (g.levels.length ? " + wrapper terms" : "")}</span>
+    <span class="mut">· ${nfmt(g.total_params)} params total (wrapper ${nfmt(tr)})</span>
+    ${g.levels.slice().reverse().map(l => `<div style="flex-basis:100%;font-size:12px"><b>${esc(l.name)}</b> <span class="mut">${esc(l.side)}</span> — ${esc(l.doc)}</div>`).join("")}`;
+  return { html: s, loss };
+}
+function renderDiagram() {
+  const d = diagram(), v = inspected();
+  put("diagram", d.html); put("lossrow", d.loss);
+  $("#viewing").textContent = v ? (v.live ? "live: " : "inspecting: ") + v.model + " / " + v.dataset : "";
+}
+
+// ------------------------------------------------------------------ curves (hand-rolled SVG with a hover layer)
+const charts = {};
+function lineChart(id, series, o) {
+  const el = $("#" + id), W = 520, H = 190, m = { l: 46, r: 10, t: 8, b: 26 };
+  const pts = series.flatMap(s => s.pts).filter(p => p.y != null && isFinite(p.y));
+  if (!pts.length) { charts[id] = null; put(id, `<div class="empty" style="padding:30px 0">${o.empty || "no epochs yet"}</div>`); return; }
+  const xs = pts.map(p => p.x), xmin = Math.min(...xs), xmax = Math.max(...xs, xmin + 1);
+  let ymin = Math.min(...pts.map(p => p.y)), ymax = Math.max(...pts.map(p => p.y));
+  if (o.refs) o.refs.forEach(r => { ymin = Math.min(ymin, r.y); ymax = Math.max(ymax, r.y); });
+  const pad = (ymax - ymin || Math.abs(ymax) * .1 || 1) * .12; ymin -= pad; ymax += pad;
+  if (Math.min(...pts.map(p => p.y)) >= 0) ymin = Math.max(ymin, 0);  // never draw below zero for non-negative data
+  const X = x => m.l + (x - xmin) / (xmax - xmin) * (W - m.l - m.r), Y = y => m.t + (1 - (y - ymin) / (ymax - ymin)) * (H - m.t - m.b);
+  let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(o.label)}" data-id="${id}">`;
+  for (let i = 0; i <= 4; i++) {
+    const y = ymin + (ymax - ymin) * i / 4;
+    s += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(y)}" y2="${Y(y)}" stroke="var(--grid)"/><text x="${m.l - 6}" y="${Y(y) + 4}" font-size="10" text-anchor="end" fill="var(--muted)">${o.fmt(y)}</text>`;
+  }
+  const nt = Math.min(6, xmax - xmin + 1);
+  for (let i = 0; i < nt; i++) { const x = Math.round(xmin + (xmax - xmin) * i / Math.max(nt - 1, 1)); s += `<text x="${X(x)}" y="${H - 8}" font-size="10" text-anchor="middle" fill="var(--muted)">${x}</text>`; }
+  s += `<line x1="${m.l}" x2="${W - m.r}" y1="${H - m.b}" y2="${H - m.b}" stroke="var(--axis)"/>`;
+  (o.refs || []).forEach(r => { s += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(r.y)}" y2="${Y(r.y)}" stroke="${r.color}" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${W - m.r - 2}" y="${Y(r.y) - 4}" font-size="10.5" text-anchor="end" fill="var(--ink2)">${esc(r.label)}</text>`; });
+  series.forEach(se => {
+    const p = se.pts.filter(q => q.y != null && isFinite(q.y));
+    if (!p.length) return;
+    s += `<polyline fill="none" stroke="${se.color}" stroke-width="${se.w || 2}" stroke-linejoin="round" stroke-linecap="round" ${se.dash ? 'stroke-dasharray="5 3"' : ""} points="${p.map(q => X(q.x) + "," + Y(q.y)).join(" ")}"/>`;
+    const l = p[p.length - 1]; s += `<circle cx="${X(l.x)}" cy="${Y(l.y)}" r="3.5" fill="${se.color}" stroke="var(--surface)" stroke-width="2"/>`;
+    if (se.best) { const bp = p.find(q => q.x === se.best); if (bp) s += `<circle cx="${X(bp.x)}" cy="${Y(bp.y)}" r="5" fill="none" stroke="${se.color}" stroke-width="2"/>`; }
+  });
+  s += `<line id="${id}-x" y1="${m.t}" y2="${H - m.b}" stroke="var(--muted)" stroke-dasharray="3 3" style="display:none"/></svg>`;
+  charts[id] = { series, X, xmin, xmax, W, H, m, fmt: o.fmt, label: o.xlabel || "epoch" };
+  put(id, s);
+}
+function renderCharts() {
+  const v = inspected(), curve = v?.curve || [];
+  const root = getComputedStyle(document.documentElement);
+  const cw = css("--wrap"), cv = css("--valid"), cb = css("--base"), cl = css("--loss");
+  const run = snap.state.wrapper !== "raw" || view.wrapper;
+  const base = v ? snap.baseline[v.key] : null;
+  const bc = v ? view.extra[v.key + "|raw"] : null;  // per-epoch baseline curve, when this repo has recorded one
+  const best = curve.length ? curve.reduce((a, b) => (b.valid > a.valid ? b : a)).epoch : null;
+  const sA = [{ name: run ? "wrapper test R@20" : "test R@20", color: cw, pts: curve.map(c => ({ x: c.epoch, y: c.test_r20 })), best },
+    { name: "valid R@20", color: cv, w: 1.5, pts: curve.map(c => ({ x: c.epoch, y: c.valid })) }];
+  const refs = [];
+  if (run && bc && bc.curve?.length) sA.push({ name: "baseline test R@20 (per epoch)", color: cb, w: 1.5, dash: true, pts: bc.curve.map(c => ({ x: c.epoch, y: c.test_r20 })) });
+  else if (run && base) refs.push({ y: base["recall@20"], color: cb, label: "baseline " + f4(base["recall@20"]) });
+  lineChart("chartA", sA, { label: "Recall@20 per epoch", fmt: y => y.toFixed(3), refs, empty: v ? "no epochs yet" : "no cell running" });
+  put("legA", sA.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") + (refs.length ? `<span><i style="background:${cb}"></i>baseline (stored, final)</span>` : "") + (best ? '<span>○ best epoch</span>' : ""));
+  const nparts = curve.length ? Math.max(...curve.map(c => c.loss.length)) : 0;
+  const sB = [{ name: nparts > 1 ? "total loss" : "train loss", color: cl, pts: curve.map(c => ({ x: c.epoch, y: c.loss.reduce((a, b) => a + b, 0) })) }];
+  if (nparts > 1) { const pal = [cw, cv, cb, "#e87ba4"]; for (let i = 0; i < Math.min(nparts, 4); i++) sB.push({ name: "term " + (i + 1), color: pal[i], w: 1.2, dash: true, pts: curve.map(c => ({ x: c.epoch, y: c.loss[i] })) }); }
+  lineChart("chartB", sB, { label: "training loss per epoch", fmt: y => y.toFixed(3), empty: "no epochs yet" });
+  put("legB", sB.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join(""));
+}
+// hover: nearest epoch, all series at once
+document.addEventListener("mousemove", e => {
+  const svg = e.target.closest && e.target.closest("svg[data-id]"), tip = $("#tip");
+  if (!svg) { tip.style.display = "none"; document.querySelectorAll("line[id$='-x']").forEach(l => l.style.display = "none"); return; }
+  const ch = charts[svg.dataset.id]; if (!ch) return;
+  const r = svg.getBoundingClientRect(), px = (e.clientX - r.left) / r.width * ch.W;
+  const ep = Math.max(ch.xmin, Math.min(ch.xmax, Math.round(ch.xmin + (px - ch.m.l) / (ch.W - ch.m.l - ch.m.r) * (ch.xmax - ch.xmin))));
+  const rows = ch.series.map(s => { const p = s.pts.find(q => q.x === ep); return p && p.y != null ? `<div><span style="color:${s.color}">●</span> ${esc(s.name)}: <b>${ch.fmt(p.y)}</b></div>` : ""; }).join("");
+  const ln = $("#" + svg.dataset.id + "-x"); ln.setAttribute("x1", ch.X(ep)); ln.setAttribute("x2", ch.X(ep)); ln.style.display = "";
+  tip.innerHTML = `<div class="mut">${ch.label} ${ep}</div>${rows}`; tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - 310) + "px"; tip.style.top = e.clientY + 14 + "px";
+});
+
+// ------------------------------------------------------------------ results table (baseline vs wrapper + significance)
+function sigCell(key, metric) {
+  const v = verdict(key, metric), rec = recFor(key);
+  if (v) {
+    const [txt, cls] = v.kind === "better" ? ["✓ better", "good"] : v.kind === "worse" ? ["✗ worse", "bad"] : ["· n.s.", "mut"];
+    const ci = v.ci ? `rel. 95% CI [${pct(v.ci[0])}, ${pct(v.ci[1])}]` : "";
+    return `<span class="${cls}" data-tip="Holm p=${fmtP(v.p)} · ${ci}">${txt} <span class="mut">p=${fmtP(v.p)}</span></span>`;
+  }
+  if (rec && isDone(rec.status)) return '<span class="warn" data-tip="paired test runs after the cell finishes (scripts/eval_significance.py)">◌ pending</span>';
+  return '<span class="mut">–</span>';
+}
+function renderResults() {
+  const wr = snap.wrapper, isRun = wr !== "raw", c = current();
+  const items = queueItems();
+  const dss = [...new Set([...items.map(x => x.dataset), ...Object.keys(snap.baseline).map(k => k.split("/")[0])])];
+  if (!dss.length) { put("results", '<div class="empty">No stored results yet.</div>'); put("dstabs", ""); return; }
+  if (!view.ds || !dss.includes(view.ds)) view.ds = (c && dss.includes(c.dataset)) ? c.dataset : dss[0];
+  put("dstabs", dss.map(d => `<span class="tab ${d === view.ds ? "on" : ""}" data-ds="${esc(d)}">${esc(d)}</span>`).join(""));
+  $("#restitle").textContent = isRun ? `${wr} vs baseline (test split)` : "Baseline results (test split)";
+  const models = new Set(items.filter(x => x.dataset === view.ds).map(x => x.model));
+  Object.keys(snap.baseline).filter(k => k.startsWith(view.ds + "/")).forEach(k => models.add(k.split("/")[1]));
+  const order = [...models];
+  let nb = 0, nw = 0, nn = 0, np = 0, tot = 0;
+  let rows = "";
+  for (const m of order) {
+    const key = view.ds + "/" + m, b = snap.baseline[key], rec = recFor(key), live = c && c.key === key && snap.wrapper === snap.state.wrapper;
+    const w = live && c.best_test ? { "recall@20": c.best_test["recall@20"], "ndcg@20": c.best_test["ndcg@20"], status: "training" } : rec;
+    const cellsFor = metric => {
+      const bv = b?.[metric], wv = w?.[metric];
+      if (!isRun) return `<td>${f4(bv)}</td>`;
+      const r = bv && wv != null ? (wv - bv) / bv : null;
+      return `<td>${f4(bv)}</td><td>${live && w ? "<span class='mut'>" + f4(wv) + "</span>" : f4(wv)}</td><td>${r == null ? "–" : `<span class="${r >= 0 ? "good" : "bad"}">${r >= 0 ? "▲" : "▼"} ${pct(r).slice(1)}</span>`}</td>`;
+    };
+    if (isRun) {
+      for (const met of ["recall@20", "ndcg@20"]) { const v = verdict(key, met); if (v) { tot++; if (met === "recall@20") { v.kind === "better" ? nb++ : v.kind === "worse" ? nw++ : nn++; } } }
+      if (rec && isDone(rec.status) && !verdict(key, "recall@20")) np++;
+    }
+    const st = live ? '<span class="spin"></span> training' : !rec ? (items.find(x => x.key === key)?.status === "skipped" ? '<span class="mut">skipped</span>' : '<span class="mut">–</span>') : /SKIPPED/.test(rec.status) ? `<span class="mut" data-tip="${esc(rec.status)}">skipped</span>` : /FAILED/.test(rec.status) ? '<span class="bad">failed</span>' : esc(String(rec.status).replace(/^[^A-Za-z]+/, "").toLowerCase());
+    rows += `<tr class="${live ? "cur" : ""}"><td>${esc(m)}</td>${cellsFor("recall@20")}${isRun ? "<td class='sep'>" + sigCell(key, "recall@20") + "</td>" : ""}<td class="sep"></td>${cellsFor("ndcg@20")}${isRun ? "<td class='sep'>" + sigCell(key, "ndcg@20") + "</td>" : ""}<td class="sep ep">${isRun ? (rec?.epochs ?? "") : (b?.epochs ?? "")}</td><td>${st}</td></tr>`.replace('<td class="sep"></td>', "");
+  }
+  const sub = isRun ? ["Baseline", "Wrapper", "Δ", "Significance"] : ["Baseline"];
+  const hd = metric => sub.map((s, i) => `<th class="${i === 0 ? "sep" : ""}">${metric} ${s}</th>`).join("");
+  put("results", `<table><thead><tr><th>Model</th>${hd("R@20")}${hd("N@20")}<th class="sep ep">Epochs</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`);
+  put("sumline", isRun ? `<span><b class="good">${nb}</b> significantly better</span><span><b>${nn}</b> not significant</span><span><b class="bad">${nw}</b> worse</span><span><b class="warn">${np}</b> pending</span><span class="mut">Holm-corrected Wilcoxon on Recall@20 (all cells with a result, every dataset; α=0.05)</span>` : '<span class="mut">Select a wrapper under “compare” to see wrapper vs baseline.</span>');
+}
+
+// ------------------------------------------------------------------ main loop
+async function fetchExtras() {  // curves of an inspected finished cell + per-epoch baseline curve (when recorded)
+  const v = inspected(); if (!v) return;
+  const w = snap.wrapper;
+  const need = [];
+  if (!v.live && !view.extra[v.key + "|" + w]) need.push([v.key, w]);
+  if (w !== "raw" && !(v.key + "|raw" in view.extra)) need.push([v.key, "raw"]);
+  for (const [key, tag] of need) {
+    const [dataset, model] = key.split("/");
+    view.extra[key + "|" + tag] = null;  // mark as in flight
+    try {
+      const r = await (await fetch(`/api/curve?model=${encodeURIComponent(model)}&dataset=${encodeURIComponent(dataset)}&tag=${encodeURIComponent(tag)}`)).json();
+      view.extra[key + "|" + tag] = r;
+    } catch (e) { view.extra[key + "|" + tag] = { curve: [] }; }
+    render();
+  }
+}
+function render() {
+  if (!snap) return;
+  renderHeader(); renderQueue(); renderNow(); renderDiagram(); renderCharts(); renderResults();
+  const dot = $("#conn"), t = $("#connt");
+  const age = Date.now() / 1000 - lastMsg / 1000;
+  const state = snap.state;
+  dot.className = "dot " + (snap.alive && !state.finished ? "live" : "");
+  t.textContent = snap.alive && !state.finished ? "live" : state.session ? (state.finished ? "run finished" : "idle") : "waiting";
+  fetchExtras();
+}
+function setSnap(d) { snap = d; lastMsg = Date.now(); render(); }
+function connect() {
+  if (es) es.close();
+  es = new EventSource("/events" + (view.wrapper ? "?wrapper=" + encodeURIComponent(view.wrapper) : ""));
+  es.onmessage = e => setSnap(JSON.parse(e.data));
+  es.onerror = () => { $("#conn").className = "dot bad"; $("#connt").textContent = "reconnecting…"; };
+}
+setInterval(async () => {  // polling fallback if the stream stalls
+  if (Date.now() - lastMsg > 9000) {
+    try { setSnap(await (await fetch("/api/snapshot" + (view.wrapper ? "?wrapper=" + encodeURIComponent(view.wrapper) : ""))).json()); } catch (e) { }
+  }
+}, 3000);
+document.addEventListener("click", e => {
+  const q = e.target.closest(".q-item"), t = e.target.closest(".tab");
+  if (q) { const key = q.dataset.key; view.cell = view.cell === key ? null : key; if (view.cell) view.ds = key.split("/")[0]; render(); }
+  if (t) { view.ds = t.dataset.ds; render(); }
+});
+document.addEventListener("mouseover", e => { const d = e.target.closest("[data-tip]"); const tip = $("#tip"); if (d && !e.target.closest("svg")) { tip.textContent = d.dataset.tip; tip.style.display = "block"; tip.style.left = Math.min(e.clientX + 12, innerWidth - 310) + "px"; tip.style.top = e.clientY + 14 + "px"; } else if (!e.target.closest("svg")) tip.style.display = "none"; });
+$("#wsel").addEventListener("change", e => { view.wrapper = e.target.value || null; connect(); });
+$("#theme").addEventListener("click", () => {
+  const r = document.documentElement, dark = r.dataset.theme === "dark";
+  r.dataset.theme = dark ? "light" : "dark"; localStorage.setItem("theme", r.dataset.theme); cache.clear(); render();
+});
+document.documentElement.dataset.theme = localStorage.getItem("theme") || "dark";  // dark is the default
+connect();
+</script>
+</body>
+</html>

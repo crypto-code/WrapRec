@@ -1,26 +1,13 @@
 # coding: utf-8
 """
-CRAFT-MMRec: main entry point for Complement-Space Realignment with Adaptive Frequency-Conditioned Temporal
-Prior for backbone-agnostic multimodal recommendation (OC-BASA features + Freq-SAPF prior fusion).
+CRAFT-MMRec: a plain benchmark of multimodal recommenders, raw vs wrapped.
 
-    # 1. Baselines (run_baseline.sh): train recommenders on the provided (raw) features.
+    # Baselines (run_baseline.sh): train recommenders on the provided (raw) features -> reports/baseline.md
     python main.py -m FREEDOM BM3 VBPR -d sports baby
 
-    # 2. Alignment (run_alignment.sh): OC-BASA features per modality (beta chosen by a train-internal probe,
-    #    the number of behaviour clusters K learned by a second one), exported to
-    #    data/<ds>/craft/features/{text,image}_feat_ocbasa.npy (+ _bapca.npy with --bapca), plus the frozen temporal
-    #    collective-EASE prior of the fusion wrapper (OC-BASA features as side information, recipe chosen
-    #    by a third probe). Closed form, train split only. Writes reports/alignment_report.md.
-    python main.py --align -d all
-
-    # 3. CRAFT (run_craft.sh): train every model from scratch on the OC-BASA features only, wrapped
-    #    (unmodified) in PriorFusionNetwork: one network = model + Freq-SAPF fusion with the prior
-    #    (src/common/prior_fusion.py). Checkpoints <M>-<ds>-craft-best.pth, reports/craft_report.md,
-    #    then the paired significance tests craft vs raw (reports/improvement_significance.md).
-    python main.py --craft -m all -d all
-
-    # 4. Ablation (run_ablation.sh): ocbasa_only, raw_sapf, raw_freqsapf, raw_fixed and bapca_only cells.
-    python main.py --ablation -d all -m all --resume
+    # Wrapped (run_improved.sh): the same backbones inside a wrapper from src/wrappers/, trained from scratch as one
+    # model -> reports/<wrapper>_results.md  (``a+b`` stacks wrappers, inner first; names '+' -> '_' in the file)
+    python main.py --wrapper adapter -m MGCN -d baby
 """
 
 import os
@@ -31,16 +18,15 @@ import itertools
 import traceback
 import yaml
 
-# Ensure src/ and scripts/ are on sys.path
+# Ensure src/ is on sys.path
 CUR_DIR = os.path.dirname(os.path.abspath(__file__))
 SRC_DIR = os.path.join(CUR_DIR, 'src')
-SCRIPTS_DIR = os.path.join(CUR_DIR, 'scripts')
-for _p in (SRC_DIR, SCRIPTS_DIR):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
 
 from utils.quick_start import quick_start
 from utils.ui_monitor import TrainingStudioMonitor
+from wrappers import WrapperNotSupported
 
 ALL_DATASETS = ['baby', 'sports', 'clothing', 'elec']
 
@@ -67,65 +53,32 @@ MULTIMODAL_MODELS = ('ItemKNNCBF VBPR GRCN MGCN MSCA MVGAE SLMRec SMORE MMGCN FR
 ALL_MODELS = ['BPR', 'LightGCN', 'LayerGCN', 'SELFCFED_LGN'] + MULTIMODAL_MODELS
 
 
-def run_alignment(args, datasets):
-    """Step 2: OC-BASA features + prior for every dataset; writes reports/alignment_report.md."""
-    import eval_fusion as EF
-    EF.main_align(argparse.Namespace(datasets=datasets, force=args.force, bapca=args.bapca))
-
-
-def checkpoint_gate(path):
-    """Freq-SAPF gate stored in a CRAFT best checkpoint ({} if unavailable): alpha = softplus(b) at an item
-    degree of 30, the slope omega, and the mean alpha_i of tail (f < 30) and head (f >= 30) items, the
-    latter from the train degrees of the dataset recorded in the checkpoint's config."""
-    import torch
-    try:
-        ckpt = torch.load(path, map_location='cpu', weights_only=False)
-        sd = ckpt['state_dict']
-    except Exception:
-        return {}
-    if 'fusion_alpha' not in sd:
-        return {}
-    b = float(sd['fusion_alpha'])
-    w = float(sd['fusion_omega']) if 'fusion_omega' in sd else 0.0
-    out = {'alpha': round(float(torch.nn.functional.softplus(torch.tensor(b))), 4), 'omega': round(w, 4)}
-    try:
-        from common.prior_fusion import item_degrees, gate_alpha_groups
-        cfg = ckpt.get('config') or {}
-        out.update({k: None if v is None else round(v, 4)
-                    for k, v in gate_alpha_groups(b, w, item_degrees(cfg['data_path'], cfg['dataset'])).items()})
-    except Exception:
-        pass
-    return out
+def spawn_significance(wrapper, model, dataset, ckpt_dir, live_dir):
+    """Paired test of one finished wrapped cell against its baseline, in a detached process so the next cell can
+    train meanwhile (results stream to the dashboard through reports/<wrapper>_significance.json)."""
+    import subprocess
+    base_ckpt = os.path.join(CUR_DIR, ckpt_dir, f"{model}-{dataset}-raw-best.pth")
+    if not os.path.exists(base_ckpt):
+        return
+    log = open(os.path.join(live_dir, 'significance.log'), 'a')
+    subprocess.Popen([sys.executable, os.path.join(CUR_DIR, 'scripts', 'eval_significance.py'), '--wrapper', wrapper,
+                      '-m', model, '-d', dataset, '--checkpoint_dir', os.path.join(CUR_DIR, ckpt_dir)],
+                     stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="CRAFT-MMRec: complement-space realignment with an adaptive frequency-conditioned temporal prior (multimodal recommendation studio)")
+    parser = argparse.ArgumentParser(description="CRAFT-MMRec: multimodal recommender benchmark, raw backbones vs backbones inside a wrapper")
     parser.add_argument('--models', '-m', nargs='+', default=None,
-                        help='One or more model names (e.g. -m FREEDOM BM3 VBPR), or "all". Training defaults to '
-                             'FREEDOM; --craft defaults to the 17 feature-using models.')
+                        help='One or more model names (e.g. -m FREEDOM BM3 VBPR), or "all". Default: FREEDOM; '
+                             'with --wrapper "all" means the 17 feature-using models.')
     parser.add_argument('--datasets', '-d', nargs='+', default=None,
-                        help='One or more dataset names, or "all" (baby sports clothing elec). Training defaults '
-                             'to sports; --align / --craft default to all.')
-    parser.add_argument('--align', action='store_true', default=False,
-                        help='Step 2: export the OC-BASA features and build the prior of each dataset')
-    parser.add_argument('--craft', action='store_true', default=False,
-                        help='Step 3: train on the OC-BASA features inside the Freq-SAPF prior-fusion wrapper')
-    parser.add_argument('--bapca', action='store_true', default=False,
-                        help='With --align: also export the BaPCA features (ablation arm bapca_only)')
-    parser.add_argument('--ablation', action='store_true', default=False,
-                        help='Run the ablation (ocbasa_only, raw_sapf, raw_freqsapf, raw_fixed, bapca_only arms)')
-    parser.add_argument('--arms', nargs='+', default=None,
-                        help='Ablation arms: ocbasa_only, raw_sapf, raw_freqsapf, raw_fixed, bapca_only')
-    parser.add_argument('--resume', action='store_true', default=False,
-                        help='With --ablation: skip completed factorial cells')
-    parser.add_argument('--smoke', action='store_true', default=False,
-                        help='With --ablation: run a 2-epoch wiring check')
-    parser.add_argument('--render_only', '--render-only', action='store_true', default=False,
-                        help='With --ablation: rebuild the report without training')
-    parser.add_argument('--skip_significance', action='store_true', default=False,
-                        help='With --craft: do not run the significance tests after training')
-    parser.add_argument('--force', action='store_true', default=False,
-                        help='With --align: redo the probes, export and prior of current datasets')
+                        help='One or more dataset names, or "all" (baby sports clothing elec). Default: sports.')
+    parser.add_argument('--wrapper', '-w', type=str, default=None,
+                        help='Wrap every backbone with this wrapper from src/wrappers/ (e.g. trivial, adapter, fusion, '
+                             'distill, roar; "a+b" stacks, inner first). Trained from scratch; results go to '
+                             'reports/<wrapper>_results.md. Wrapper hyper-parameters: --cfg wrapper_<key>=VALUE.')
+    parser.add_argument('--live', action='store_true', default=False,
+                        help='Write live run state for the web dashboard (scripts/dashboard.py); run_*.sh set this up')
     parser.add_argument('--epochs', '-e', type=int, default=1000, help='Max epochs for recommender training')
     parser.add_argument('--stopping_step', '-s', type=int, default=15, help='Early stopping patience')
     parser.add_argument('--batch_size', '-b', type=int, default=2048, help='Training batch size')
@@ -144,62 +97,31 @@ def main():
     parser.add_argument('--save_latest', action='store_true', default=True,
                         help='(default, kept for compatibility) write <model>-<dataset>-<tag>-latest.pth (weights + '
                              'optimizer state) every epoch so an interrupted cell resumes mid-run; it is deleted '
-                             'when the cell finishes, so only -best.pth stays. With --ablation, resuming also needs --resume')
+                             'when the cell finishes, so only -best.pth stays')
     parser.add_argument('--no_save_latest', dest='save_latest', action='store_false',
                         help='Do not write the mid-run -latest.pth (an interrupted cell restarts from epoch 0)')
     parser.add_argument('--force_retrain', action='store_true', default=False, help='Ignore existing checkpoint and train from epoch 0')
-    parser.add_argument('--report_file', type=str, default=None, help='Path to output markdown report')
+    parser.add_argument('--report_file', type=str, default=None, help='Extra path for the markdown report')
     parser.add_argument('--cfg', nargs='*', default=[], action='extend',
-                        help='Config overrides KEY=VALUE (YAML-parsed), e.g. --cfg beta=1 n_ui_layers=2')
+                        help='Config overrides KEY=VALUE (YAML-parsed), e.g. --cfg beta=1 n_ui_layers=2 wrapper_rank=32')
 
     args = parser.parse_args()
 
-    if args.ablation:
-        import ablation as AB
-        return AB.run_ablation(
-            datasets=args.datasets,
-            models=args.models,
-            arms=args.arms,
-            gpu=args.gpu_id,
-            epochs=args.epochs,
-            stopping_step=args.stopping_step,
-            batch_size=args.batch_size,
-            lr=args.lr,
-            checkpoint_dir=None if args.checkpoint_dir == 'saved' else args.checkpoint_dir,
-            report_file=args.report_file,
-            resume=args.resume,
-            smoke=args.smoke,
-            render_only=args.render_only,
-            save_latest=args.save_latest,
-        )
+    wrapper = (args.wrapper or '').strip().lower() or None
+    if wrapper:
+        from wrappers import available_wrappers, wrapper_names
+        unknown = [w for w in wrapper_names(wrapper) if w not in available_wrappers()]
+        if unknown:
+            raise SystemExit(f"unknown wrapper(s) {unknown}; available: {', '.join(available_wrappers())}")
 
-    models_list = parse_list_arg(args.models)
-    datasets_list = parse_list_arg(args.datasets) or (['sports'] if not (args.align or args.craft) else ['all'])
+    models_list = parse_list_arg(args.models) or ['FREEDOM']
+    datasets_list = parse_list_arg(args.datasets) or ['sports']
     if any(d.lower() == 'all' for d in datasets_list):
         datasets_list = list(ALL_DATASETS)
-
-    if args.align:
-        run_alignment(args, datasets_list)
-        return
-    if args.craft:
-        models_list = models_list or ['all']
-    models_list = models_list or ['FREEDOM']
     if [m.lower() for m in models_list] == ['all']:
-        models_list = list(MULTIMODAL_MODELS if args.craft else ALL_MODELS)
+        models_list = list(MULTIMODAL_MODELS if wrapper else ALL_MODELS)
     canon = {m.lower(): m for m in ALL_MODELS}
     models_list = [canon.get(m.lower(), m) for m in models_list]
-
-    # CRAFT mode needs the current OC-BASA features of every dataset (main.py --align)
-    alignment = {}
-    if args.craft:
-        import eval_fusion as EF
-        for ds in list(datasets_list):
-            info = EF.current_alignment(ds)
-            if info is None:
-                print(f"[SKIP {ds}] no current OC-BASA features: run `python main.py --align -d {ds}` first")
-                datasets_list.remove(ds)
-            else:
-                alignment[ds] = info['hash']
 
     # Build queue pairs: (dataset, model)
     queue = list(itertools.product(datasets_list, models_list))
@@ -207,10 +129,17 @@ def main():
         print("No models or datasets specified to run.")
         return 1
 
-    mode_tag = 'craft' if args.craft else 'raw'
+    # feature_mode / checkpoint tag / report name: 'raw' for baselines, else the wrapper spec
+    mode_tag = wrapper or 'raw'
 
     # Initialize Terminal Studio Monitor
-    monitor = TrainingStudioMonitor(queue_jobs=queue, feature_mode=mode_tag)
+    live = None
+    if args.live or os.environ.get('CRAFT_LIVE_DIR'):  # feed the web dashboard (run_*.sh start it)
+        from utils.live_state import LiveState
+        live = LiveState(wrapper or 'raw', queue)
+    monitor = TrainingStudioMonitor(queue_jobs=queue, feature_mode=mode_tag, live=live)
+    if live:
+        live.s['device'] = monitor.device_name
 
     # Base configuration dictionary
     base_config = {
@@ -224,6 +153,8 @@ def main():
         'resume': not args.force_retrain,
         'force_retrain': args.force_retrain,
     }
+    if wrapper:
+        base_config.update(wrapper=wrapper, feature_tag=mode_tag)
     if args.mm_image_weight is not None:
         base_config['mm_image_weight'] = args.mm_image_weight
     if args.reg_weight is not None:
@@ -251,18 +182,10 @@ def main():
         base_config['text_feature_file'] = args.text_feature_file
     if args.vision_feature_file is not None:
         base_config['vision_feature_file'] = args.vision_feature_file
-    if args.craft:
-        # OC-BASA features are the only feature input; the wrapper adds the frozen prior
-        import eval_fusion as EF
-        base_config.update(text_feature_file=EF.OCBASA_FILES['text'], vision_feature_file=EF.OCBASA_FILES['image'],
-                           prior_fusion=True, feature_tag=mode_tag)
 
-    # Export Reports (after every job, so an interrupted queue keeps its finished records)
-    report_paths = {
-        'raw': [os.path.join(CUR_DIR, 'reports', 'baseline_report.md')],
-        'craft': [os.path.join(CUR_DIR, 'reports', 'craft_report.md')],
-    }
-    report_paths = {mode_tag: report_paths[mode_tag]}
+    # Reports are rewritten after every job, so an interrupted queue keeps its finished records
+    report_name = 'baseline.md' if mode_tag == 'raw' else f"{mode_tag.replace('+', '_')}_results.md"
+    report_paths = {mode_tag: [os.path.join(CUR_DIR, 'reports', report_name)]}
     if args.report_file:
         report_paths[mode_tag].append(args.report_file)
 
@@ -288,24 +211,24 @@ def main():
             hist_rec is not None and
             hist_rec.get('status') in ['✓ CONVERGED', '✓ COMPLETED'] and
             float(hist_rec.get('recall@20', 0.0)) > 0.0 and
-            os.path.exists(best_ckpt) and
-            hist_rec.get('alignment') == alignment.get(dataset_name)
+            os.path.exists(best_ckpt)
         )
 
         if is_completed and not args.force_retrain:
             monitor.console.print(f"\n[bold green]⏭ Skipping {model_name} on {dataset_name} ({mode_tag}): Already completed.[/bold green]")
             monitor.render_single_job_result(hist_rec)
             monitor.results_ledger.append(hist_rec)
+            if live:
+                live.cached(hist_rec)
             continue
 
         monitor.start_job(dataset=dataset_name, model=model_name, total_epochs=args.epochs,
                           feature_mode=mode_tag)
         cfg_dict = dict(base_config)
-        if args.craft:
-            cfg_dict['alignment_hash'] = alignment[dataset_name]
 
         # Set model specific defaults if not overridden
-        if model_name.upper() == 'ITEMKNNCBF' and not args.craft:   # closed form; CRAFT trains the fusion
+        # ItemKNNCBF is closed form: one epoch, unless a wrapper trains parameters around it
+        if model_name.upper() == 'ITEMKNNCBF' and (not wrapper or set(wrapper.split('+')) == {'trivial'}):
             cfg_dict['epochs'] = 1
             cfg_dict['stopping_step'] = 1
         if model_name.upper() == 'FREEDOM':
@@ -334,6 +257,9 @@ def main():
                 mg=args.mg,
                 monitor=monitor
             )
+        except WrapperNotSupported as e:
+            monitor.console.print(f"[yellow]SKIPPED {model_name} on {dataset_name}: {e}[/yellow]")
+            monitor.finish_job(best_valid_score=0.0, best_test_result={}, best_epoch=0, status=f"SKIPPED ({e})")
         except Exception as e:
             print(f"\n[ERROR running {model_name} on {dataset_name}]: {e}")
             traceback.print_exc()
@@ -344,22 +270,16 @@ def main():
                 best_epoch=0,
                 status=f"FAILED ({type(e).__name__})"
             )
-        if args.craft and monitor.results_ledger:
-            rec = monitor.results_ledger[-1]
-            if rec.get('model') == model_name and rec.get('dataset') == dataset_name:
-                rec['alignment'] = alignment[dataset_name]
-                rec.update(checkpoint_gate(best_ckpt))
         if not args.no_save_model:
             monitor.export_html_markdown_report(report_paths)
+            rec = monitor.results_ledger[-1] if monitor.results_ledger else {}
+            if live and wrapper and rec.get('model') == model_name and rec.get('dataset') == dataset_name \
+                    and rec.get('status') in ('✓ CONVERGED', '✓ COMPLETED'):
+                spawn_significance(wrapper, model_name, dataset_name, args.checkpoint_dir, live.dir)
 
     # Render Final Rich Summary Table
     monitor.render_final_summary()
     monitor.export_html_markdown_report(report_paths)
-
-    if args.craft and not args.skip_significance and not args.no_save_model:
-        import eval_significance as ES
-        ES.main(['-m', *models_list, '-d', *datasets_list, '--base', 'raw', '--treat', 'craft',
-                 '--checkpoint_dir', os.path.join(CUR_DIR, args.checkpoint_dir)])
 
     if failed_jobs:  # a failed job must not look like success to run_*.sh / CI
         print(f"[FAILED] {len(failed_jobs)} job(s): {', '.join(failed_jobs)}", file=sys.stderr)

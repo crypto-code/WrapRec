@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# CRAFT-MMRec: Benchmark Runner (raw features, or CRAFT with --craft)
-# Stores optimal model hyperparameters and trains the recommenders on the raw
+# CRAFT-MMRec: Baseline Runner
+# Stores the optimal model hyperparameters and trains the recommenders on the raw
 # features (python main.py -m ... -d ...). Checkpoints go to saved/, results to
-# reports/benchmark_history.json and reports/baseline_report.md.
-# With --craft (what run_craft.sh calls) the same models and hyperparameters
-# are trained from scratch on the OC-BASA features inside the Freq-SAPF
-# prior-fusion wrapper: <M>-<ds>-craft-best.pth, reports/craft_report.md and the
-# paired significance tests craft vs raw (reports/improvement_significance.md).
-# Pipeline: run_baseline.sh (this) -> run_alignment.sh -> run_craft.sh
-#           -> run_ablation.sh   (run_all.sh chains all four)
+# reports/benchmark_history.json and reports/baseline.md.
+# ./run_improved.sh trains the same models, with the same hyperparameters (read
+# via --print-args below), wrapped by a wrapper from src/wrappers/.
 #
 # The 84 raw baseline records (21 models x 4 datasets) shipped in
 # reports/benchmark_history.json are complete: a cell is skipped when its history
@@ -23,7 +19,7 @@
 #   ./run_baseline.sh -m "FREEDOM BM3" -d sports
 #   ./run_baseline.sh -m FREEDOM -d "sports baby clothing elec"
 #   ./run_baseline.sh -m all -d sports
-#   ./run_baseline.sh --craft -m multimodal -d baby
+#   ./run_baseline.sh -m multimodal -d baby
 # ==============================================================================
 
 set -e
@@ -64,8 +60,9 @@ EPOCHS=1000
 STOPPING_STEP=15
 BATCH_SIZE=2048
 LR=0.001
-CRAFT=0
 EXTRA_ARGS=""
+DASHBOARD=1
+DASHBOARD_PORT=8765
 
 # ==============================================================================
 # Optimal Model Hyperparameter Registry (All 21 Recommender Models)
@@ -226,7 +223,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --print-args)
             # `--print-args MODEL DATASET`: print the registry arguments of one cell and exit
-            # (scripts/ablation.py reads them so its arms train with the baseline hyperparameters)
+            # (run_improved.sh reads them so wrapped cells train with the baseline hyperparameters)
             get_model_args "$2" "$3"
             exit 0
             ;;
@@ -246,6 +243,14 @@ while [[ $# -gt 0 ]]; do
             DATASETS="$ALL_DATASETS"
             shift
             ;;
+        --no-dashboard|--no_dashboard)
+            DASHBOARD=0
+            shift
+            ;;
+        --dashboard-port)
+            DASHBOARD_PORT="$2"
+            shift 2
+            ;;
         --force_retrain)
             EXTRA_ARGS="$EXTRA_ARGS --force_retrain"
             shift
@@ -256,11 +261,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --save_latest|--save-latest)
             shift   # already the default
-            ;;
-        --craft)
-            CRAFT=1
-            EXTRA_ARGS="$EXTRA_ARGS --craft"
-            shift
             ;;
         -m|--model|--models)
             MODELS="$2"
@@ -296,11 +296,10 @@ while [[ $# -gt 0 ]]; do
             echo "  --all-datasets       Run across all 4 datasets (baby clothing sports elec)"
             echo "  -m, --models STR     Specific model(s) (e.g. 'FREEDOM', 'BM3', 'all', 'multimodal', 'cf')"
             echo "  -d, --datasets STR   Specific dataset(s) (e.g. 'sports', 'baby', 'all')"
+            echo "  --no-dashboard       Do not start the live web dashboard (default: http://127.0.0.1:8765, --dashboard-port N)"
             echo "  --force_retrain      Ignore existing checkpoints and restart from epoch 0"
             echo "  --no_save_latest     Do not write the mid-run <M>-<ds>-<tag>-latest.pth. By default it is written each"
             echo "                       epoch so an interrupted run resumes, and deleted when the cell finishes (only -best.pth stays)"
-            echo "  --craft              Train on the OC-BASA features with the Freq-SAPF prior-fusion wrapper"
-            echo "                       (needs ./run_alignment.sh; 'all' = the 17 multimodal models)"
             echo ""
             echo "Training Controls:"
             echo "  -e, --epochs INT     Max epochs (default: 1000)"
@@ -319,7 +318,7 @@ done
 # Expand keywords if specified via -m or -d
 case "${MODELS,,}" in
     all)
-        if [ "$CRAFT" = "1" ]; then MODELS="$ALL_MULTIMODAL_MODELS"; else MODELS="$ALL_MODELS"; fi
+        MODELS="$ALL_MODELS"
         ;;
     multimodal)
         MODELS="$ALL_MULTIMODAL_MODELS"
@@ -333,9 +332,8 @@ if [ "${DATASETS,,}" = "all" ]; then
     DATASETS="$ALL_DATASETS"
 fi
 
-if [ "$CRAFT" = "1" ]; then FEATURES="OC-BASA features + Freq-SAPF prior fusion"; else FEATURES="raw features"; fi
 echo "=================================================================="
-echo "  CRAFT-MMRec Benchmark Runner ($FEATURES)"
+echo "  CRAFT-MMRec Baseline Runner (raw features)"
 echo "  Models:   $MODELS"
 echo "  Datasets: $DATASETS"
 echo "  Epochs:   $EPOCHS (patience: $STOPPING_STEP)"
@@ -343,6 +341,11 @@ echo "  Python:   $PYTHON"
 echo "=================================================================="
 
 cd "$WORKDIR"
+if [ "$DASHBOARD" = "1" ]; then
+    CELLS=""; for d in $DATASETS; do for m in $MODELS; do CELLS="$CELLS $d/$m"; done; done
+    source "$WORKDIR/scripts/start_dashboard.sh"
+    start_dashboard "$PYTHON" "$WORKDIR" "${CELLS# }" "$DASHBOARD_PORT"
+fi
 FAILED_RUNS=""
 
 # Run queued combinations
@@ -363,12 +366,7 @@ if [ -n "$FAILED_RUNS" ]; then
     echo "=================================================================="
     exit 1
 fi
-if [ "$CRAFT" = "1" ]; then
-    echo "  All CRAFT runs completed."
-    echo "  Reports updated: reports/craft_report.md, reports/improvement_significance.md"
-else
-    echo "  All baseline runs completed."
-    echo "  Reports updated: reports/baseline_report.md"
-    echo "  Next: ./run_alignment.sh, then ./run_craft.sh (same models on the OC-BASA features)"
-fi
+echo "  All baseline runs completed."
+echo "  Reports updated: reports/baseline.md"
+echo "  Next: ./run_improved.sh --wrapper trivial (or adapter, fusion, distill, roar)"
 echo "=================================================================="

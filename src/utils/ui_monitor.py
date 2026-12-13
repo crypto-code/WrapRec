@@ -1,6 +1,6 @@
 # coding: utf-8
 """
-UI Monitor & Terminal Studio for CRAFT-MMRec
+UI Monitor & Terminal Studio for MMRec
 Provides Rich terminal formatting, live batch progress tracking, real-time ETA,
 emoji-width-safe table alignment, and HTML-formatted markdown report generation.
 """
@@ -71,7 +71,7 @@ def delta_cell(pct, digits=1, suffix="%"):
 
 
 def html_table(header_rows, groups):
-    """Inline-styled HTML table in the style of baseline_report.md.
+    """Inline-styled HTML table in the style of baseline.md.
 
     header_rows: rows of H() cells. groups: [(label, rows)] where rows are lists of C() cells or
     strings; a non-None label becomes a bold, uppercase-style rowspan first column, and the row
@@ -141,10 +141,8 @@ def detect_device():
 def render_benchmark_markdown(records, mode, device_name):
     """Render a mode-specific benchmark report with dataset/model deduplication."""
     mode = (mode or "raw").lower()
-    mode_label = "CRAFT" if mode == "craft" else "Baseline"
-    mode_desc = (
-        "OC-BASA Features + Freq-SAPF Prior Fusion" if mode == "craft" else "Raw Features"
-    )
+    mode_label = "Baseline" if mode == "raw" else mode
+    mode_desc = "Raw Features" if mode == "raw" else f"Backbones wrapped by '{mode}'"
 
     deduped = {}
     for r in records:
@@ -166,11 +164,11 @@ def render_benchmark_markdown(records, mode, device_name):
     distinct_models = len({r["model"].lower() for r in deduped.values()})
 
     lines = report_header(
-        f"CRAFT-MMRec {mode_label} Report ({mode_desc})",
+        f"MMRec {mode_label} Report ({mode_desc})",
         [
             ("Generated on", time.strftime("%Y-%m-%d %H:%M:%S")),
             ("Device", device_name),
-            ("Mode", mode.capitalize()),
+            ("Mode", mode),
         ],
         f"Datasets: {len(grouped)} | Models: {distinct_models} | Result rows: {total_rows}",
     )
@@ -212,11 +210,7 @@ def render_benchmark_markdown(records, mode, device_name):
 
 
 def _comparison_section(records, deduped, mode_label):
-    """Test-split gains of a non-raw mode over the raw record of the same (dataset, model), with the
-    learned Freq-SAPF gate stored in the record: alpha = softplus(b) at an item degree of 30, the slope
-    omega, and the mean alpha_i of tail (f < 30) and head (f >= 30) items (significance:
-    reports/improvement_significance.md).
-    """
+    """Test-split gains of a wrapper over the raw (baseline) record of the same (dataset, model)."""
     raw = {
         (r["dataset"].lower(), r["model"].lower()): r
         for r in records
@@ -238,12 +232,10 @@ def _comparison_section(records, deduped, mode_label):
     n = sum(len(v) for v in pairs.values())
     wins = sum(rel(a, b, "recall@20") > 0 for v in pairs.values() for a, b in v)
     out = [
-        f"\n## {mode_label} vs Raw (test split)\n",
-        f"Same model, same dataset, same hyperparameters; the raw record is the baseline run "
-        f"([`baseline_report.md`](baseline_report.md)). R@20 higher in **{wins}/{n}** cells. α = softplus(b) is the prior "
-        f"weight at an item degree of 30 and ω the learned frequency slope (α_i = softplus(b + ω φ_i), φ_i > 0 "
-        f"for tail items); α tail / head are the mean α_i of items with degree < 30 / >= 30. Paired significance tests: "
-        f"[`improvement_significance.md`](improvement_significance.md).\n",
+        f"\n## {mode_label} vs Baseline (test split)\n",
+        f"Same model, same dataset, same hyperparameters; the baseline record is the raw run "
+        f"([`baseline.md`](baseline.md)). R@20 higher in **{wins}/{n}** cells. Paired significance tests: "
+        f"`python scripts/eval_significance.py --wrapper {mode_label}`.\n",
     ]
     header = [
         [
@@ -251,10 +243,8 @@ def _comparison_section(records, deduped, mode_label):
             H("Model", 2),
             H("Recall@20", colspan=3, bg=GROUP_BG["recall"]),
             H("NDCG@20", colspan=3, bg=GROUP_BG["ndcg"]),
-            H("Freq-SAPF Gate", colspan=4, bg=GROUP_BG["stats"]),
         ],
-        [H("Raw"), H(mode_label), H("Δ"), H("Raw"), H(mode_label), H("Δ"),
-         H("α"), H("ω"), H("α tail"), H("α head")],
+        [H("Baseline"), H(mode_label), H("Δ"), H("Baseline"), H(mode_label), H("Δ")],
     ]
     groups = []
     for ds in sorted(pairs, key=str.lower):
@@ -269,10 +259,6 @@ def _comparison_section(records, deduped, mode_label):
                     f"{float(b['ndcg@20']):.4f}",
                     C(f"{float(a['ndcg@20']):.4f}", COLORS["n20"], bold=True),
                     delta_cell(rel(a, b, "ndcg@20")),
-                    f"{a['alpha']:.3f}" if "alpha" in a else "-",
-                    f"{a['omega']:+.3f}" if "omega" in a else "-",
-                    f"{a['alpha_tail']:.3f}" if a.get("alpha_tail") is not None else "-",
-                    f"{a['alpha_head']:.3f}" if a.get("alpha_head") is not None else "-",
                 ]
             )
         groups.append((ds.upper(), rows))
@@ -290,6 +276,7 @@ class TrainingStudioMonitor:
         feature_mode="raw",
         title="Multimodal Training Studio",
         info="Concurrency: Sequential Worker | Target Metric: Recall@20",
+        live=None,
     ):
         try:
             terminal_width = max(120, os.get_terminal_size().columns)
@@ -304,6 +291,7 @@ class TrainingStudioMonitor:
         self.results_ledger = []  # list of dicts recording best results
         self.feature_mode = feature_mode
         self.banner_title, self.banner_info = title, info
+        self.live = live  # utils.live_state.LiveState feeding the web dashboard (scripts/dashboard.py), or None
 
         self.device_name = device_name or detect_device()
 
@@ -312,7 +300,7 @@ class TrainingStudioMonitor:
     def print_top_banner(self):
         banner_text = Text()
         banner_text.append(
-            f"⚡ CRAFT-MMRec {self.banner_title} ⚡\n", style="bold yellow"
+            f"⚡ MMRec {self.banner_title} ⚡\n", style="bold yellow"
         )
         banner_text.append(
             f"Target Device: {self.device_name} | Platform: {sys.platform}\n",
@@ -335,6 +323,8 @@ class TrainingStudioMonitor:
         self.current_best_valid = 0.0
         self.epoch_start_time = time.time()
         self.current_epoch = 1
+        if self.live:
+            self.live.start_job(dataset, model, total_epochs)
 
         self.console.print()
         header = Text(
@@ -382,6 +372,8 @@ class TrainingStudioMonitor:
         self.update_batch(0, total_batches, 0.0)
 
     def update_batch(self, batch_idx, total_batches, batch_loss):
+        if self.live:
+            self.live.batch(self.current_epoch, batch_idx, total_batches, batch_loss)
         if not sys.stdout.isatty():
             # If output is redirected to log file, throttle updates to prevent log bloat
             step_interval = max(1, total_batches // 4)
@@ -426,6 +418,8 @@ class TrainingStudioMonitor:
         sys.stdout.flush()
 
     def update_eval(self, epoch_idx):
+        if self.live:
+            self.live.evaluating()
         now = time.time()
         start_t = getattr(
             self, "epoch_start_time", getattr(self, "job_start_time", now)
@@ -464,6 +458,8 @@ class TrainingStudioMonitor:
         epoch_sec = now - start_t
         if is_best:
             self.current_best_valid = valid_score
+        if self.live:
+            self.live.epoch(epoch_idx + 1, train_loss, valid_score, test_result, is_best, epoch_sec)
 
         # Clear the in-place live progress line
         sys.stdout.write("\r" + " " * 120 + "\r")
@@ -555,6 +551,8 @@ class TrainingStudioMonitor:
             "status": status,
         }
         self.results_ledger.append(job_record)
+        if self.live:
+            self.live.finish_job(job_record)
 
         # Print Dedicated Result Table for this Completed Model
         self.render_single_job_result(job_record)
@@ -694,23 +692,6 @@ class TrainingStudioMonitor:
             summary_table.add_column(
                 "Status", justify="center", style="bold bright_green", no_wrap=True
             )
-            show_gate = any("alpha" in r for r in distinct_jobs.values())
-            if show_gate:
-                summary_table.add_column(
-                    "α / ω (tail|head)", justify="right", style="cyan", no_wrap=True
-                )
-
-            def gate_cell(r):
-                if "alpha" not in r:
-                    return "-"
-                tail, head = r.get("alpha_tail"), r.get("alpha_head")
-                grp = (
-                    f" ({tail:.2f}|{head:.2f})"
-                    if tail is not None and head is not None
-                    else ""
-                )
-                return f"{r['alpha']:.2f} / {r.get('omega', 0.0):+.2f}{grp}"
-
             for r in distinct_jobs.values():
                 summary_table.add_row(
                     r["dataset"],
@@ -725,12 +706,11 @@ class TrainingStudioMonitor:
                     f"{r['ndcg@20']:.4f}",
                     f"{r['ndcg@50']:.4f}",
                     r["status"],
-                    *([gate_cell(r)] if show_gate else []),
                 )
             self.console.print(summary_table)
 
     def export_html_markdown_report(self, output_paths):
-        """Persist benchmark history and write separate raw/CRAFT Markdown reports."""
+        """Persist benchmark history and write one Markdown report per feature mode."""
         import json
 
         if isinstance(output_paths, dict):
@@ -800,265 +780,3 @@ class TrainingStudioMonitor:
                 "[dim green]✓ Benchmark reports updated: "
                 f"{', '.join(updated_paths)}[/dim green]"
             )
-
-
-class StageStudioMonitor(TrainingStudioMonitor):
-    """The training studio for the closed-form stages (alignment probes, frozen prior, significance
-    tests): each job runs named steps instead of epochs, a step can show live batch
-    progress, and the per-job result table has the stage's own `columns`.
-
-    columns: [(header, style)] between the Dataset / Model and the Time / Status columns
-    (show_model=False drops the Model column, e.g. when every job is the same stage).
-    """
-
-    LOG_WIDTH = 160
-    STEP_COLUMNS = (
-        ("Dataset / Job", 18, "left", "bright_cyan"),
-        ("Progress Bar", 22, "left", None),
-        ("Step", 7, "center", "bold yellow"),
-        ("Stage", 28, "left", "bold white"),
-        ("Detail", 20, "right", "magenta"),
-        ("Elapsed", 9, "center", "cyan"),
-        ("Status", 13, "center", None),
-    )
-
-    def __init__(
-        self,
-        queue_jobs,
-        title,
-        columns,
-        info="Concurrency: Sequential Worker",
-        device_name=None,
-        feature_mode="raw",
-        show_model=True,
-    ):
-        self.columns = list(columns)
-        self.show_model = show_model
-        self.run_jobs = 0
-        self.step_name = None
-        super().__init__(
-            queue_jobs,
-            device_name=device_name,
-            feature_mode=feature_mode,
-            title=title,
-            info=info,
-        )
-
-    def _step_table(self, show_header):
-        t = Table(
-            box=box.HORIZONTALS,
-            header_style="bold white on blue",
-            show_header=show_header,
-            expand=False,
-        )
-        for name, width, justify, style in self.STEP_COLUMNS:
-            t.add_column(
-                name if show_header else "",
-                justify=justify,
-                style=style,
-                width=width,
-                no_wrap=True,
-            )
-        return t
-
-    def start_job(self, dataset, model, n_steps=None, feature_mode=None):
-        self.current_dataset, self.current_model = dataset, model
-        self.current_feature_mode = feature_mode or self.feature_mode
-        self.n_steps, self.step_idx, self.step_name = n_steps, 0, None
-        self.job_start_time = time.time()
-        self.current_job_idx += 1
-        self.console.print()
-        steps = f" ({n_steps} Steps)" if n_steps else ""
-        self.console.print(
-            Text(
-                f"▶ [{self.current_job_idx}/{self.total_jobs}] Running: {model} on "
-                f"{dataset.upper()}{steps}",
-                style="bold cyan",
-            )
-        )
-        self.console.print(self._step_table(True))
-
-    def step(self, name, detail="", total=None):
-        """Freeze the running step and start `name` (`total` batches if it reports progress)."""
-        self._close_step()
-        self.step_idx += 1
-        self.step_name, self.step_detail, self.step_total = name, detail, total
-        self.step_start = time.time()
-        self.advance(0)
-
-    def advance(self, done, detail=None):
-        """Live in-place progress line of the running step (throttled when stdout is not a tty)."""
-        if self.step_name is None:
-            return
-        if detail is not None:
-            self.step_detail = detail
-        total = self.step_total
-        if (
-            not sys.stdout.isatty()
-            and total
-            and done not in (0, total)
-            and done % max(1, total // 4)
-        ):
-            return
-        pct = min(1.0, done / total) if total else 0.0
-        filled = int(14 * pct)
-        bar = "━" * filled + ("╸" if 0 < filled < 14 else "")
-        pbar = (
-            f"[{bar}{' ' * (14 - len(bar))}] {int(pct * 100):3d}%"
-            if total
-            else "[" + "·" * 14 + "]  ..."
-        )
-        step = f"{self.step_idx}/{self.n_steps}" if self.n_steps else f"{self.step_idx}"
-        elap = f"⏱ {timedelta(seconds=int(time.time() - self.step_start))}"
-        line = (
-            f"\r  \033[1;36m{self.current_dataset[:6]:<6}/{self.current_model[:9]:<9}\033[0m │ "
-            f"\033[32m{pbar:<20}\033[0m │ "
-            f"\033[1;33m{step:^5}\033[0m │ "
-            f"\033[1;37m{self.step_name[:26]:<26}\033[0m │ "
-            f"\033[35m{str(self.step_detail)[:18]:>18}\033[0m │ "
-            f"\033[36m{elap:^8}\033[0m │ "
-            f"\033[1;34m{'⚡ RUNNING':^11}\033[0m"
-        )
-        sys.stdout.write(line)
-        sys.stdout.flush()
-
-    def _close_step(self, status="[dim cyan]✓ DONE[/dim cyan]"):
-        if self.step_name is None:
-            return
-        sys.stdout.write("\r" + " " * 130 + "\r")
-        sys.stdout.flush()
-        row = self._step_table(False)
-        step = f"{self.step_idx}/{self.n_steps}" if self.n_steps else f"{self.step_idx}"
-        row.add_row(
-            f"{self.current_dataset} / {self.current_model}",
-            "[bold green]━━━━━━━━━━━━━━[/bold green] [bold white]100%[/bold white]",
-            step,
-            self.step_name,
-            str(self.step_detail),
-            f"⏱ {timedelta(seconds=int(time.time() - self.step_start))}",
-            status,
-        )
-        self.console.print(row)
-        self.step_name = None
-
-    @staticmethod
-    def _status_style(status):
-        return (
-            "bold red"
-            if "FAIL" in status or status.startswith("✗")
-            else "bold bright_green" if status.startswith("✓") else "bold yellow"
-        )
-
-    def finish_job(self, row, status="✓ DONE"):
-        """Close the job with its result `row` (one value per column) and print the queue panel."""
-        self._close_step(
-            "[bold red]✗ FAILED[/bold red]"
-            if "FAIL" in status
-            else "[dim cyan]✓ DONE[/dim cyan]"
-        )
-        self.completed_jobs += 1
-        self.run_jobs += 1
-        elapsed = time.time() - self.job_start_time
-        r = {
-            "dataset": self.current_dataset,
-            "model": self.current_model,
-            "feature_mode": self.current_feature_mode,
-            "row": [str(v) for v in row],
-            "time_taken": str(timedelta(seconds=int(elapsed))),
-            "time_sec": elapsed,
-            "status": status,
-        }
-        self.results_ledger.append(r)
-        self.render_single_job_result(r)
-        self.print_queue_progress(rate_jobs=self.run_jobs)
-
-    def fail_job(self, error, status=None):
-        self._close_step("[bold red]✗ FAILED[/bold red]")
-        self.console.print(
-            f"[bold red]✗ {self.current_model} on {self.current_dataset}: {error}[/bold red]"
-        )
-        self.finish_job(
-            ["-"] * len(self.columns),
-            status=status or f"FAILED ({type(error).__name__})",
-        )
-
-    def skip_job(
-        self,
-        dataset,
-        model,
-        row,
-        reason="Already completed",
-        status="✓ CACHED",
-        feature_mode=None,
-    ):
-        """A job whose result is reused: print it like a finished one, without steps."""
-        self.current_job_idx += 1
-        self.completed_jobs += 1
-        mode = feature_mode or self.feature_mode
-        self.console.print(
-            f"\n[bold green]⏭ Skipping {model} on {dataset} ({mode}): {reason}.[/bold green]"
-        )
-        r = {
-            "dataset": dataset,
-            "model": model,
-            "feature_mode": mode,
-            "row": [str(v) for v in row],
-            "time_taken": "-",
-            "time_sec": 0.0,
-            "status": status,
-        }
-        self.results_ledger.append(r)
-        self.render_single_job_result(r)
-
-    def _result_table(self):
-        t = Table(
-            box=box.HEAVY_EDGE,
-            border_style="bright_green",
-            header_style="bold bright_green",
-            show_lines=True,
-            expand=False,
-        )
-        t.add_column("Dataset", style="bold cyan", no_wrap=True)
-        if self.show_model:
-            t.add_column("Model", style="bold white", no_wrap=True)
-        for header, style in self.columns:
-            t.add_column(header, justify="right", style=style, no_wrap=True)
-        t.add_column("Time", justify="center", style="cyan", no_wrap=True)
-        t.add_column("Status", justify="center", no_wrap=True)
-        return t
-
-    def _result_row(self, t, r):
-        t.add_row(
-            r["dataset"],
-            *([r["model"]] if self.show_model else []),
-            *r["row"],
-            r["time_taken"],
-            Text(r["status"], style=self._status_style(r["status"])),
-        )
-
-    def render_single_job_result(self, r):
-        t = self._result_table()
-        self._result_row(t, r)
-        self.console.print()
-        self.console.print(t)
-
-    def render_final_summary(self, title="🎉 All Queued Runs Completed 🎉"):
-        if len(self.results_ledger) <= 1:
-            return
-        self.console.print()
-        self.console.print(
-            Panel(
-                Text(title, justify="center", style="bold bright_green"),
-                border_style="bright_green",
-                expand=False,
-            )
-        )
-        t = self._result_table()
-        for r in self.results_ledger:
-            self._result_row(t, r)
-        self.console.print(t)
-
-    def report_written(self, *paths):
-        self.console.print(
-            f"[dim green]✓ Reports updated: {', '.join(str(p) for p in paths)}[/dim green]"
-        )

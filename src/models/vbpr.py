@@ -30,12 +30,7 @@ class VBPR(GeneralRecommender):
         # define layers and loss
         self.u_embedding = nn.Parameter(nn.init.xavier_uniform_(torch.empty(self.n_users, self.u_embedding_size * 2)))
         self.i_embedding = nn.Parameter(nn.init.xavier_uniform_(torch.empty(self.n_items, self.i_embedding_size)))
-        if self.v_feat is not None and self.t_feat is not None:
-            self.item_raw_features = torch.cat((self.t_feat, self.v_feat), -1)
-        elif self.v_feat is not None:
-            self.item_raw_features = self.v_feat
-        else:
-            self.item_raw_features = self.t_feat
+        self._apply_modal_features()
 
         self.item_linear = nn.Linear(self.item_raw_features.shape[1], self.i_embedding_size)
         self.loss = BPRLoss()
@@ -43,6 +38,14 @@ class VBPR(GeneralRecommender):
 
         # parameters initialization
         self.apply(xavier_normal_initialization)
+
+    def _apply_modal_features(self):
+        if self.v_feat is not None and self.t_feat is not None:
+            self.item_raw_features = torch.cat((self.t_feat, self.v_feat), -1)
+        elif self.v_feat is not None:
+            self.item_raw_features = self.v_feat
+        else:
+            self.item_raw_features = self.t_feat
 
     def get_user_embedding(self, user):
         r""" Get a batch of user embedding tensor according to input user's id.
