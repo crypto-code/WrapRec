@@ -8,7 +8,8 @@
 # (same layout as reports/baseline.md, plus a "<wrapper> vs Baseline" section) and
 # reports/<wrapper>_results.json. With no -m / -d it covers ALL models on ALL datasets (cells a
 # wrapper does not support are SKIPPED). A cell whose result is already stored (<wrapper>_results.json
-# or <wrapper>_results.md) is not retrained; --force_retrain redoes it.
+# or <wrapper>_results.md, or recovered from its checkpoint folder if reports/ was cleaned) is not retrained, only its
+# paired significance test is filled in when missing; --force_retrain redoes it.
 #
 # Usage Examples:
 #   ./run_improved.sh --wrapper adapter                       # all models x all datasets

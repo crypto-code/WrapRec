@@ -11,6 +11,11 @@ per (dataset, model):
                                           never written any more
   3. ``reports/<report>.md``              the HTML table itself (a copy of a report is enough to restore its results)
 
+If ``reports/`` is lost or cleaned, a finished cell is still recognised from the checkpoint folder (``recover_record``):
+  4. ``<ckpt>/<mode>/<M>-<ds>-<mode>-result.json``  the record written next to the checkpoint when the cell finished
+  5. the ``-best.pth`` itself, when no ``-latest.pth`` resume file exists (the trainer removes it on completion): the
+     best validation/test metrics are read from the checkpoint (epochs and run time are not stored there: "n/a").
+
 Checkpoints are kept per mode: ``saved/baseline/`` for the raw backbones, ``saved/<wrapper>/`` for a wrapper
 (``+`` -> ``_``); see ``ckpt_file`` / ``find_ckpt``.
 """
@@ -62,6 +67,53 @@ def find_ckpt(root, model, dataset, mode, kind='best'):
         return path
     flat = os.path.join(root, os.path.basename(path))
     return flat if os.path.exists(flat) else None
+
+
+def result_file(root, model, dataset, mode):
+    """``<root>/<baseline|wrapper>/<Model>-<dataset>-<mode>-result.json``: the finished cell's record, next to its checkpoint."""
+    return ckpt_file(root, model, dataset, mode, 'best')[:-len('best.pth')] + 'result.json'
+
+
+def save_cell_record(root, record):
+    """Store a finished cell's record next to its checkpoint (checkpoints outlive ``reports/``)."""
+    mode = mode_of(record.get('feature_mode'))
+    path = result_file(root, record['model'], record['dataset'], mode)
+    if not os.path.isdir(os.path.dirname(path)):
+        return None
+    rec = {k: v for k, v in record.items() if not k.startswith('_')}
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(rec, f, indent=2)
+    os.replace(tmp, path)
+    return path
+
+
+def recover_record(root, model, dataset, mode):
+    """Record of a finished cell whose entry is missing from ``reports/`` (sources 4 and 5 of the module doc), or None.
+    A record rebuilt from the checkpoint is stored as ``-result.json`` so the checkpoint is read only once."""
+    mode = mode_of(mode)
+    stored = _read_json(result_file(root, model, dataset, mode))
+    if isinstance(stored, dict) and is_done(stored):
+        return dict(stored, feature_mode=mode, _source='checkpoint folder')
+    best = find_ckpt(root, model, dataset, mode, 'best')
+    if best is None or find_ckpt(root, model, dataset, mode, 'latest') is not None:
+        return None                                    # never trained, or still mid-run / interrupted
+    try:
+        import torch
+        ck = torch.load(best, map_location='cpu', weights_only=False)
+        test, valid = ck['best_test_upon_valid'], ck['best_valid_result']
+        f = lambda d, k: round(float(d.get(k, 0.0)), 4)
+        rec = {'dataset': str(dataset).lower(), 'model': model, 'feature_mode': mode, 'epochs': 'n/a',
+               'time_taken': '-', 'time_sec': 0.0, 'best_valid_r20': f(valid, 'recall@20'),
+               'recall@10': f(test, 'recall@10'), 'recall@20': f(test, 'recall@20'), 'recall@50': f(test, 'recall@50'),
+               'ndcg@10': f(test, 'ndcg@10'), 'ndcg@20': f(test, 'ndcg@20'), 'ndcg@50': f(test, 'ndcg@50'),
+               'precision@20': f(test, 'precision@20'), 'map@20': f(test, 'map@20'), 'status': '✓ CONVERGED'}
+    except Exception:
+        return None
+    if is_done(rec):
+        save_cell_record(root, rec)
+        return dict(rec, _source='checkpoint')
+    return None
 
 
 def _hms(text):

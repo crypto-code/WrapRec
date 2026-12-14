@@ -26,7 +26,7 @@ if SRC_DIR not in sys.path:
 
 from utils.quick_start import quick_start
 from utils.ui_monitor import TrainingStudioMonitor
-from utils.results_store import load_results, is_done, find_ckpt
+from utils.results_store import load_results, is_done, find_ckpt, recover_record, save_cell_record
 from wrappers import WrapperNotSupported
 
 ALL_DATASETS = ['baby', 'sports', 'clothing', 'elec']
@@ -54,19 +54,24 @@ MULTIMODAL_MODELS = ('ItemKNNCBF VBPR GRCN MGCN MSCA MVGAE SLMRec SMORE MMGCN FR
 ALL_MODELS = ['BPR', 'LightGCN', 'LayerGCN', 'SELFCFED_LGN'] + MULTIMODAL_MODELS
 
 
-def spawn_significance(wrapper, model, dataset, ckpt_dir, live_dir):
-    """Paired test of one finished wrapped cell against its baseline, in a detached process so the next cell can
-    train meanwhile (results stream to the dashboard through reports/<wrapper>_significance.json)."""
+def run_significance(wrapper, model, dataset, ckpt_dir, live_dir):
+    """Paired test of one finished wrapped cell against its baseline. It runs to completion before the queue moves
+    on, so every finished cell has its verdict stored (reports/<wrapper>_significance.json, which feeds the
+    dashboard) before the next cell starts training. A failing test is logged and never stops the queue."""
     import subprocess
     if find_ckpt(os.path.join(CUR_DIR, ckpt_dir), model, dataset, 'raw') is None:
         return
     try:
         log = open(os.path.join(live_dir, 'significance.log'), 'a')
-        subprocess.Popen([sys.executable, os.path.join(CUR_DIR, 'scripts', 'eval_significance.py'), '--wrapper', wrapper,
-                          '-m', model, '-d', dataset, '--checkpoint_dir', os.path.join(CUR_DIR, ckpt_dir)],
-                         stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError:  # live folder gone: the dashboard is closed, nothing to feed
-        pass
+        return
+    with log:
+        try:
+            subprocess.run([sys.executable, os.path.join(CUR_DIR, 'scripts', 'eval_significance.py'), '--wrapper', wrapper,
+                            '-m', model, '-d', dataset, '--checkpoint_dir', os.path.join(CUR_DIR, ckpt_dir)],
+                           stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)
+        except OSError as e:
+            log.write(f'significance test of {model}/{dataset} could not start: {e}\n')
 
 
 def main():
@@ -200,17 +205,20 @@ def main():
     failed_jobs = []
     for dataset_name, model_name in queue:
         hist_rec = stored.get((dataset_name.lower(), model_name.lower()))
+        if not is_done(hist_rec) and not args.force_retrain:
+            # reports/ may have been lost or cleaned: a cell whose run finished is still recognised from its checkpoint folder
+            hist_rec = recover_record(os.path.join(CUR_DIR, args.checkpoint_dir), model_name, dataset_name, mode_tag) or hist_rec
         is_completed = is_done(hist_rec)
 
         if is_completed and not args.force_retrain:
-            src = {'json': 'results json', 'history': 'benchmark_history.json', 'report': 'report table'}.get(hist_rec.get('_source'), 'stored')
+            src = {'json': 'results json', 'history': 'benchmark_history.json', 'report': 'report table', 'checkpoint folder': 'checkpoint folder', 'checkpoint': 'checkpoint (no results file)'}.get(hist_rec.get('_source'), 'stored')
             monitor.console.print(f"\n[bold green]⏭ Skipping {model_name} on {dataset_name} ({mode_tag}): result already stored ({src}); --force_retrain to redo.[/bold green]")
             monitor.render_single_job_result(hist_rec)
             monitor.results_ledger.append(hist_rec)
             if live:
                 live.cached(hist_rec)
                 if wrapper:  # already-finished wrapped cell: make sure its paired test is stored (a no-op when current)
-                    spawn_significance(wrapper, model_name, dataset_name, args.checkpoint_dir, live.dir)
+                    run_significance(wrapper, model_name, dataset_name, args.checkpoint_dir, live.dir)
             continue
 
         monitor.start_job(dataset=dataset_name, model=model_name, total_epochs=args.epochs,
@@ -264,9 +272,11 @@ def main():
         if not args.no_save_model:
             monitor.export_html_markdown_report(report_paths)
             rec = monitor.results_ledger[-1] if monitor.results_ledger else {}
+            if rec.get('model') == model_name and rec.get('dataset') == dataset_name and is_done(rec):
+                save_cell_record(os.path.join(CUR_DIR, args.checkpoint_dir), rec)   # survives a cleaned reports/ folder
             if live and wrapper and rec.get('model') == model_name and rec.get('dataset') == dataset_name \
                     and rec.get('status') in ('✓ CONVERGED', '✓ COMPLETED'):
-                spawn_significance(wrapper, model_name, dataset_name, args.checkpoint_dir, live.dir)
+                run_significance(wrapper, model_name, dataset_name, args.checkpoint_dir, live.dir)
 
     # Render Final Rich Summary Table
     monitor.render_final_summary()
