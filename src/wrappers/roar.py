@@ -250,8 +250,10 @@ class RoarWrapper(GeneralRecommenderWrapper):
         self.backbone.pre_epoch_processing()
 
     def calculate_loss(self, interaction):
-        users, pos, neg = interaction[0].long(), interaction[1].long(), interaction[2].long()
+        users, pos = interaction[0].long(), interaction[1].long()
         B = users.shape[0]
+        # BM3 and SELFCFED_LGN train without negative sampling (batch = (user, positive)); draw one here
+        neg = interaction[2].long() if len(interaction) > 2 else torch.randint(0, self.n_items, (B,), device=users.device)
         self._reset()
         self.steps += 1
         self._new_step(users, pos)

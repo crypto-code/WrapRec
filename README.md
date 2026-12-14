@@ -56,6 +56,7 @@ pip install -r requirements.txt
 ./run_improved.sh --wrapper adapter                   # every backbone inside a wrapper         -> reports/adapter_results.md
 ./run_improved.sh --wrapper trivial -m VBPR -d baby   # one model, one dataset (parity check: equals the baseline)
 ./run_improved.sh --wrapper adapter+distill -m "MGCN FREEDOM" -d baby   # stacked wrappers, inner first
+./run_improved.sh --wrapper compass -m multimodal     # the 17 feature-reading backbones x all datasets (chase / muse work the same way)
 ```
 
 - Finished cells are not retrained: a result already stored in `reports/` is reused (`--force_retrain` redoes it).
@@ -71,15 +72,26 @@ Both scripts also open a live dashboard (default `http://127.0.0.1:8765`, the ne
 
 A wrapper is a `GeneralRecommender` that holds another one (`self.backbone`) and controls its loss and prediction, so any backbone works unchanged and wrappers can be stacked (`--wrapper a+b`).
 
-| Wrapper | What it does |
-| :--- | :--- |
-| `trivial` | calls the backbone as is (parity control) |
-| `adapter` | low-rank residual adapter on the item features; kNN graphs follow the adapted features |
-| `fusion` | fuses backbone scores with a content-head score |
-| `distill` | content head as a teacher for the backbone; the deployed score is the backbone's |
-| `roar` | history-based pseudo-user with a residual scorer and its own loss (`src/wrappers/roar.py`) |
-| `muse` | `chase` plus distillation of the content scorer into the backbone (`wrapper_kd_weight=0` gives `chase`; `src/wrappers/muse.py`) |
-| `chase` | CHASE (Content-History Auxiliary Scorer, Evaluation-gated): untouched backbone plus a content-history scorer, blended with a validation-gated weight (`c=0` = the baseline); optional user path for weak ID backbones (`src/wrappers/chase.py`) |
+`./run_improved.sh --help` lists the registered wrappers. There are eight:
+
+| Wrapper | Acts on | Stackable | What it does |
+| :--- | :--- | :---: | :--- |
+| `trivial` | nothing | yes | calls the backbone as is (parity control: must equal the baseline) |
+| `adapter` | input | yes | low-rank residual adapter on the item features; kNN graphs follow the adapted features |
+| `fusion` | output | yes | fuses backbone scores with a content-head score |
+| `distill` | training | yes | content head as a teacher for the backbone; the deployed score is the backbone's |
+| `roar` | both | no | history-based pseudo-user with a residual scorer and its own loss (`src/wrappers/roar.py`) |
+| `chase` | output (both with the optional user path) | no | CHASE (Content-History Auxiliary Scorer, Evaluation-gated): untouched backbone plus a content-only Mamba scorer over the user's history, ranked as `z(backbone) + c * z(scorer)` with `c` chosen on validation (`c=0` is the baseline); optional user path for weak ID backbones (`src/wrappers/chase.py`) |
+| `muse` | both | no | MUSE: `chase` plus distillation of the scorer into the backbone on non-training items (`wrapper_kd_weight=0` gives `chase`; `src/wrappers/muse.py`) |
+| `compass` | output (both if `kd_weight>0`) | no | COMPASS: the `chase`/`muse` scorer made co-purchase-aware (cross-fitted train-only item graph filtering the item codes, plus a direct evidence channel), conditioned on user archetypes (top-k routed over an over-provisioned bank, with an archetype prior and experts) and gated by evidence-based shrinkage `a = n/(n+kappa)`; the backbone is trained as in the baseline unless `kd_weight>0` (`src/wrappers/compass.py`, `src/wrappers/modules/copurchase.py`, `src/wrappers/modules/archetypes.py`) |
+
+Notes on the content-scorer wrappers (`chase`, `muse`, `compass`):
+
+- They need at least one modality feature tensor, cannot be stacked, and keep `c = 0` (the plain backbone) among the candidate blend weights, so a cell can fall back to the baseline.
+- Options are `--cfg wrapper_<key>=VALUE`; each wrapper's docstring lists its keys. For COMPASS the main switches are `cop` (co-purchase), `route` (archetypes), `prior`, `rank`, `archetypes`, `top_k` and `kd_weight`; `cop=0 route=0` reduces it to the plain scorer.
+- Backbones trained without negative sampling (BM3) get one random negative per user in the scorer's loss.
+- Theory documents (one level above this folder): `scratchpad.md` (MUSE and the scorer now called CHASE, still titled WEAVE there) and `scratchpad_compass.md` (COMPASS).
+- `python scripts/eval_significance.py --wrapper compass --vs muse` pairs two wrappers instead of a wrapper against the baseline.
 
 **Add a wrapper** by dropping one file into `src/wrappers/`:
 
