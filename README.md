@@ -1,8 +1,10 @@
-# WrapRec
+# WrapRec: A Wrapper Framework for Multimodal Recommender Backbones
 
-A wrapper framework for multimodal recommender backbones. Wrap any recommender (VBPR, MGCN, FREEDOM, ...) in a stackable, jointly-trained plug-in - adapters, distillation, content scorers - and benchmark improved vs. baseline on Amazon 5-core. Built on [MMRec](https://github.com/enoche/MMRec).
+WrapRec is a wrapper framework for multimodal recommender backbones. It wraps any recommender (such as VBPR, MGCN, or FREEDOM) in a stackable, jointly trained plug-in for adapters, distillation, or content scoring. It then benchmarks each wrapped model against its raw baseline on Amazon 5-core datasets.
 
-The same backbone is trained on its raw features (**baseline**) versus the same backbone inside a **wrapper** that is trained together with it from scratch (**improved**). Two scripts, two kinds of report. Formerly `CRAFT-MMRec`.
+Built on [MMRec](https://github.com/enoche/MMRec).
+
+The same backbone is trained on its raw features (**baseline**) versus the same backbone inside a **wrapper** that is trained together with it from scratch (**improved**). Two scripts produce two kinds of reports.
 
 ## Data and models
 
@@ -76,8 +78,8 @@ A wrapper is a `GeneralRecommender` that holds another one (`self.backbone`) and
 | `fusion` | fuses backbone scores with a content-head score |
 | `distill` | content head as a teacher for the backbone; the deployed score is the backbone's |
 | `roar` | history-based pseudo-user with a residual scorer and its own loss (`src/wrappers/roar.py`) |
-| `muse` | `weave` plus distillation of the content scorer into the backbone (`wrapper_kd_weight=0` gives `weave`; `src/wrappers/muse.py`) |
-| `weave` | untouched backbone plus a content-only Mamba scorer, blended with a validated weight (0 = the baseline); optional user path for weak ID backbones (`src/wrappers/weave.py`) |
+| `muse` | `chase` plus distillation of the content scorer into the backbone (`wrapper_kd_weight=0` gives `chase`; `src/wrappers/muse.py`) |
+| `chase` | CHASE (Content-History Auxiliary Scorer, Evaluation-gated): untouched backbone plus a content-history scorer, blended with a validation-gated weight (`c=0` = the baseline); optional user path for weak ID backbones (`src/wrappers/chase.py`) |
 
 **Add a wrapper** by dropping one file into `src/wrappers/`:
 

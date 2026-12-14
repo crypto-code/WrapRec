@@ -14,7 +14,7 @@ tables of baseline.md to reports/<wrapper>_significance.md.
 Usage:
   python scripts/eval_significance.py --wrapper adapter                  # every finished cell
   python scripts/eval_significance.py --wrapper adapter -m MGCN VBPR -d baby --force
-  python scripts/eval_significance.py --wrapper muse --vs weave          # MUSE against WEAVE (paired, same users)
+  python scripts/eval_significance.py --wrapper muse --vs chase          # MUSE against CHASE (paired, same users)
 
 `evaluate_cells` is also what the live dashboard (scripts/dashboard.py) calls after each finished cell.
 """
@@ -509,7 +509,7 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true", help="re-score the checkpoints and redo every test")
     ap.add_argument("--vs", default="raw", metavar="TAG",
                     help="compare against another wrapper's checkpoints instead of the baseline, e.g. "
-                         "`-w muse --vs weave` tests MUSE against WEAVE (default: raw = the baseline)")
+                         "`-w muse --vs chase` tests MUSE against CHASE (default: raw = the baseline)")
     args = ap.parse_args(argv)
 
     wrapper = args.wrapper.lower()

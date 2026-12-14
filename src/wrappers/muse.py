@@ -1,7 +1,7 @@
 # coding: utf-8
-"""MUSE (Mamba-based User Selective Encoding): WEAVE plus distillation of the content scorer into the backbone.
+"""MUSE (Mamba-based User Selective Encoding): CHASE plus distillation of the content scorer into the backbone.
 
-MUSE is ``weave`` (``src/wrappers/weave.py``: untouched-by-default backbone, content-only Mamba scorer, validated
+MUSE is ``chase`` (``src/wrappers/chase.py``: untouched-by-default backbone, content-only Mamba scorer, validated
 blend ``z(s_B) + c * z(g)``, optional user path) with exactly one added loss term that couples the two models:
 
   L_KD = kd_weight * ramp(step / kd_warmup) * mean_u KL( softmax(z(g_u)) || softmax(z(s_B,u)) )
@@ -18,27 +18,27 @@ Why ``kd_floor`` matters: the derivative of the KL with respect to a raw student
 are tightly spread and can overwhelm the backbone's own loss; with ``kd_floor = 1`` the multiplier never exceeds 1 and
 the term stays a mild regulariser that adds content information about non-training items.
 
-Relation to WEAVE: the backbone is no longer independent of the scorer, so ``c = 0`` is no longer guaranteed to equal a
-baseline-trained backbone. ``--cfg wrapper_kd_weight=0`` removes the term and gives WEAVE exactly, so running both
+Relation to CHASE: the backbone is no longer independent of the scorer, so ``c = 0`` is no longer guaranteed to equal a
+baseline-trained backbone. ``--cfg wrapper_kd_weight=0`` removes the term and gives CHASE exactly, so running both
 wrappers on the same cells measures what the coupling is worth.
 
-Hyper-parameters (``--cfg wrapper_<key>=VALUE``): every ``weave`` key plus
+Hyper-parameters (``--cfg wrapper_<key>=VALUE``): every ``chase`` key plus
   kd_weight 0.5, kd_warmup 100, kd_n 256, kd_temp 1, kd_floor 1.0.
 
 Notes: standalone (cannot be stacked). The backbone must have trainable parameters for KD to apply (ItemKNNCBF runs as
-WEAVE). Backbones whose ``full_sort_predict`` reads a cache written by the training forward are used exactly as the
+CHASE). Backbones whose ``full_sort_predict`` reads a cache written by the training forward are used exactly as the
 baseline uses them.
 """
 import torch
 
 from . import register_wrapper
 from .modules.common import kl_distill, rowz
-from .weave import WeaveWrapper
+from .chase import ChaseWrapper
 
 
 @register_wrapper('muse')
-class MuseWrapper(WeaveWrapper):
-    """WEAVE plus score distillation of the content scorer into the backbone on non-training items."""
+class MuseWrapper(ChaseWrapper):
+    """CHASE plus score distillation of the content scorer into the backbone on non-training items."""
     tag = 'muse'
     side = 'both'
     extra_term_names = ('score KD',)

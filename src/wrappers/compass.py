@@ -1,7 +1,7 @@
 # coding: utf-8
 """COMPASS: a content scorer that also knows who bought what together and which kind of user it is looking at.
 
-COMPASS keeps the WEAVE construction (untouched backbone, scorer trained beside it, ranking ``z(s_B) + c z(g)`` with
+COMPASS keeps the CHASE construction (untouched backbone, scorer trained beside it, ranking ``z(s_B) + c z(g)`` with
 ``c`` validated per cell, ``c = 0`` always available) and changes what the scorer ``g`` knows. Three pieces of
 information are added, all computed from TRAIN interactions only:
 
@@ -30,9 +30,9 @@ Components, fixed role (``--cfg wrapper_<key>=VALUE``; default first)
                                                                             prof_dim 256, prior 1, rank 4, kappa 1
   bal_weight 0.01      archetype load-balance loss
   kd_weight  0         optional score distillation of MUSE (off: the backbone stays untouched)
-  plus every ``weave`` key (c, dim, encoder, hist_len, ce_*, view_*, feat_weight, wrapper_lr, ...).
+  plus every ``chase`` key (c, dim, encoder, hist_len, ce_*, view_*, feat_weight, wrapper_lr, ...).
 
-With ``cop=0 route=0`` the scorer is WEAVE's. The user path of WEAVE is not available (``user`` is forced to none), so
+With ``cop=0 route=0`` the scorer is CHASE's. The user path of CHASE is not available (``user`` is forced to none), so
 the backbone's own training is exactly the baseline's whenever ``kd_weight = 0``.
 
 Notes: standalone. ``archetypes`` is an upper bound that is not tuned; unused archetypes cost nothing at scoring
@@ -49,7 +49,7 @@ from .modules.common import rowz
 from .modules.copurchase import CooccurrenceGraphs, user_folds
 from .modules.history import train_histories
 from .muse import MuseWrapper
-from .weave import _flag
+from .chase import _flag
 
 
 @register_wrapper('compass')
@@ -86,7 +86,7 @@ class CompassWrapper(MuseWrapper):
                 lin = nn.Linear(dim, dim, bias=False)
                 nn.init.zeros_(lin.weight)
                 self.cop_w.append(lin)
-            self.beta = nn.Parameter(torch.tensor(0.5))
+            self.cop_beta = nn.Parameter(torch.tensor(0.5))     # not `beta`: MVGAE already owns that attribute
 
         # ---- 2./3. archetypes: router, empirical prior, shrinkage, low-rank experts --------------------
         if self.use_route:
@@ -198,7 +198,7 @@ class CompassWrapper(MuseWrapper):
             return g, z, g.new_zeros(g.shape[0], 1)
         out = rowz(g, floor=self.g_floor)
         if self.use_cop:
-            out = out + self.beta * rowz(torch.log1p(self.graphs.evidence(f, seq, keep)), floor=1e-2)
+            out = out + self.cop_beta * rowz(torch.log1p(self.graphs.evidence(f, seq, keep)), floor=1e-2)
         if self.use_route and self.use_prior:
             n = keep.sum(1, keepdim=True).float()
             a = n / (n + F.softplus(self.kappa_raw))

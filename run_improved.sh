@@ -17,7 +17,7 @@
 #   ./run_improved.sh --wrapper adapter -m "MGCN FREEDOM" -d baby
 #   ./run_improved.sh --wrapper adapter+distill --all-multimodal -d baby   # stack: adapter inside, distill outside
 #   ./run_improved.sh --wrapper roar -m multimodal --all-datasets
-#   ./run_improved.sh --wrapper weave -m MGCN -d baby --cfg wrapper_user=none
+#   ./run_improved.sh --wrapper chase -m MGCN -d baby --cfg wrapper_user=none
 #   ./run_improved.sh --wrapper distill -m VBPR -d baby --cfg wrapper_kd_weight=0.3
 # Wrapper hyper-parameters are passed as --cfg wrapper_<key>=VALUE (see each wrapper's docstring).
 # Add a wrapper: drop a file with one @register_wrapper("name") class into src/wrappers/.

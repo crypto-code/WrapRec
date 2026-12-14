@@ -1,7 +1,7 @@
 # coding: utf-8
-"""WEAVE: a content-only scorer trained next to an untouched backbone, blended in by a validated weight.
+"""CHASE: a Content-History Auxiliary Scorer, Evaluation-gated.
 
-A recommender backbone (any ``GeneralRecommender``) is built and trained exactly as in the baseline. Beside it WEAVE
+A recommender backbone (any ``GeneralRecommender``) is built and trained exactly as in the baseline. Beside it CHASE
 trains a small scorer that sees only item *content* and the user's time-ordered history of content, and serves the
 ranking ``z(backbone) + c * z(scorer)``. The weight ``c`` is chosen on validation data and ``c = 0`` (the plain
 backbone) is always among the candidates, so the wrapper can switch itself off.
@@ -82,11 +82,11 @@ def _flag(v):
     return str(v).strip().lower() not in ('0', 'false', 'no', 'off', 'none', '')
 
 
-@register_wrapper('weave')
-class WeaveWrapper(GeneralRecommenderWrapper):
+@register_wrapper('chase')
+class ChaseWrapper(GeneralRecommenderWrapper):
     """Content-only Mamba scorer blended with the untouched backbone via z(s_B) + c * z(g), with c validated per cell."""
     standalone = True
-    tag = 'weave'
+    tag = 'chase'
     side = 'output'                                   # becomes 'both' when the optional user path is on
     WEAK_ID_BACKBONES = ('VBPR', 'MVGAE')             # user=auto turns the user path on for these only
 
@@ -316,7 +316,7 @@ class WeaveWrapper(GeneralRecommenderWrapper):
 
     def _extra_terms(self, interaction, g, ok, denom):
         """Hook for subclasses: additional loss terms (``g`` = scorer scores of the batch, ``ok`` = has history).
-        WEAVE adds none, so nothing of the scorer ever reaches the backbone."""
+        CHASE adds none, so nothing of the scorer ever reaches the backbone."""
         return []
 
     # ------------------------------------------------------------------ deployed score
