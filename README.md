@@ -74,7 +74,8 @@ A wrapper is a `GeneralRecommender` that holds another one (`self.backbone`) and
 | `fusion` | fuses backbone scores with a content-head score |
 | `distill` | content head as a teacher for the backbone; the deployed score is the backbone's |
 | `roar` | history-based pseudo-user with a residual scorer and its own loss (`src/wrappers/roar.py`) |
-| `muse` | Mamba-based user encoding trained jointly with the backbone (`src/wrappers/muse.py`) |
+| `muse` | `weave` plus distillation of the content scorer into the backbone (`wrapper_kd_weight=0` gives `weave`; `src/wrappers/muse.py`) |
+| `weave` | untouched backbone plus a content-only Mamba scorer, blended with a validated weight (0 = the baseline); optional user path for weak ID backbones (`src/wrappers/weave.py`) |
 
 **Add a wrapper** by dropping one file into `src/wrappers/`:
 
