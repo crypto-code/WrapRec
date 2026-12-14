@@ -1,6 +1,6 @@
 # coding: utf-8
 """
-CRAFT-MMRec: a plain benchmark of multimodal recommenders, raw vs wrapped.
+WrapRec: a plain benchmark of multimodal recommenders, raw vs wrapped.
 
     # Baselines (run_baseline.sh): train recommenders on the provided (raw) features -> reports/baseline.md
     python main.py -m FREEDOM BM3 VBPR -d sports baby
@@ -70,7 +70,7 @@ def spawn_significance(wrapper, model, dataset, ckpt_dir, live_dir):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="CRAFT-MMRec: multimodal recommender benchmark, raw backbones vs backbones inside a wrapper")
+    parser = argparse.ArgumentParser(description="WrapRec: multimodal recommender benchmark, raw backbones vs backbones inside a wrapper")
     parser.add_argument('--models', '-m', nargs='+', default=None,
                         help='One or more model names (e.g. -m FREEDOM BM3 VBPR), or "all". Default: FREEDOM; '
                              'with --wrapper "all" means the 17 feature-using models.')

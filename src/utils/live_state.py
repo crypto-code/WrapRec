@@ -161,6 +161,12 @@ class LiveState:
             c['graph'] = {'error': f'{type(e).__name__}: {e}'}
         self.write(force=True)
 
+    def set_terms(self, names):
+        """Names of the loss terms in the order the trainer sums them (wrappers expose ``term_names``)."""
+        c = self.s.get('current')
+        if c is not None and names:
+            c['terms'] = [str(n) for n in names]
+
     def batch(self, epoch, batch_idx, total_batches, loss):
         c = self.s.get('current')
         if c is None:
@@ -179,6 +185,8 @@ class LiveState:
         if c is None:
             return
         parts = train_loss if isinstance(train_loss, (list, tuple)) else [train_loss]
+        nb = max(1, int(c.get('total_batches') or 1))
+        parts = [float(x) / nb for x in parts]                          # per-batch mean (the trainer sums over batches)
         t20 = (test_result or {}).get('recall@20') if isinstance(test_result, dict) else None
         n20 = (test_result or {}).get('ndcg@20') if isinstance(test_result, dict) else None
         c['curve'].append({'epoch': epoch, 'valid': float(valid_score), 'test_r20': t20, 'test_n20': n20,
@@ -201,7 +209,7 @@ class LiveState:
             path = os.path.join(self.curves, f"{record['model']}-{record['dataset']}-{tag}.json")
             try:
                 with open(path, 'w', encoding='utf-8') as f:
-                    json.dump({'curve': c['curve'], 'graph': c.get('graph')}, f)
+                    json.dump({'curve': c['curve'], 'graph': c.get('graph'), 'terms': c.get('terms')}, f)
             except Exception:
                 pass
         self.s['current'] = None

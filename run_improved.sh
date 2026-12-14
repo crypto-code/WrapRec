@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# CRAFT-MMRec: Improved Runner
+# WrapRec: Improved Runner
 # Trains the same recommenders as ./run_baseline.sh, with the same hyperparameters,
 # but every backbone is wrapped by a wrapper from src/wrappers/ and trained from
 # scratch as one model (same trainer, same evaluation protocol).
@@ -80,7 +80,7 @@ case "${MODELS,,}" in all) MODELS="$ALL_MODELS" ;; multimodal) MODELS="$ALL_MULT
 if [ "${DATASETS,,}" = "all" ]; then DATASETS="$ALL_DATASETS"; fi
 
 echo "=================================================================="
-echo "  CRAFT-MMRec Improved Runner (wrapper: $WRAPPER)"
+echo "  WrapRec Improved Runner (wrapper: $WRAPPER)"
 echo "  Models:   $MODELS"
 echo "  Datasets: $DATASETS"
 echo "  Epochs:   $EPOCHS (patience: $STOPPING_STEP)"

@@ -84,7 +84,7 @@ def _flag(v):
 
 @register_wrapper('weave')
 class WeaveWrapper(GeneralRecommenderWrapper):
-    """See the module docstring."""
+    """Content-only Mamba scorer blended with the untouched backbone via z(s_B) + c * z(g), with c validated per cell."""
     standalone = True
     tag = 'weave'
     side = 'output'                                   # becomes 'both' when the optional user path is on
@@ -281,6 +281,7 @@ class WeaveWrapper(GeneralRecommenderWrapper):
 
         bl = self.backbone_loss(interaction)                             # the backbone's own loss, unchanged
         terms = list(bl) if isinstance(bl, (tuple, list)) else [bl]
+        names = ['backbone'] if len(terms) == 1 else [f'backbone {i + 1}' for i in range(len(terms))]
 
         sigma, w = self._heads(z_u)
         g = self._scores(sigma, w, h)
@@ -291,17 +292,25 @@ class WeaveWrapper(GeneralRecommenderWrapper):
         logits = (self.ce_temp * rowz(g, floor=self.g_floor).gather(1, cand)).masked_fill(bad, -1e9)
         ce = F.cross_entropy(logits, torch.zeros(B, dtype=torch.long, device=dev), reduction='none')
         terms.append(self.ce_weight * (ce * ok).sum() / denom)
+        names.append('scorer CE')
 
         if self.view_weight > 0:
             z2, _, _ = self.gate(h.detach(), seq_b, keep2)
             terms.append(self.view_weight * self.cluster(z_u, z2, ok))
+            names.append('two-view')
         if self.user_mode == 'repl' and self.bal_weight > 0:
             terms.append(self.bal_weight * self.bank.balance(a_all[users]))
+            names.append('prototype balance')
         if self.feat_weight > 0:
             m = ok.bool()
             terms.append(self.feat_weight * (F.mse_loss(self.feat_pred(z_u)[m], h[pos].detach()[m])
                                              if m.any() else self.feat_pred(z_u).sum() * 0.0))
-        terms += self._extra_terms(interaction, g, ok, denom)
+            names.append('feature pred')
+        extra = self._extra_terms(interaction, g, ok, denom)
+        terms += extra
+        en = list(getattr(self, 'extra_term_names', ()))
+        names += (en + [f'extra {i + 1}' for i in range(len(extra))])[:len(extra)]
+        self.term_names = names                                         # read by the dashboard (trainer -> live state)
         self._reset()
         return tuple(terms)
 

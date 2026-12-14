@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # coding: utf-8
 """
-CRAFT-MMRec: paired significance of a wrapper against the baseline.
+WrapRec: paired significance of a wrapper against the baseline.
 
 For every (model, dataset) cell with both checkpoints `saved/baseline/<M>-<ds>-raw-best.pth` and
 `saved/<wrapper>/<M>-<ds>-<wrapper>-best.pth`, each is reloaded with the exact config stored in it and scored once
@@ -14,6 +14,7 @@ tables of baseline.md to reports/<wrapper>_significance.md.
 Usage:
   python scripts/eval_significance.py --wrapper adapter                  # every finished cell
   python scripts/eval_significance.py --wrapper adapter -m MGCN VBPR -d baby --force
+  python scripts/eval_significance.py --wrapper muse --vs weave          # MUSE against WEAVE (paired, same users)
 
 `evaluate_cells` is also what the live dashboard (scripts/dashboard.py) calls after each finished cell.
 """
@@ -367,21 +368,23 @@ def pair_tests(a, b, ha=None, hb=None, n_boot=10000):
 # ---------------------------------------------------------------------------
 # Cells, cache and report
 # ---------------------------------------------------------------------------
-def store_path(wrapper, suffix):
-    return os.path.join(CUR_DIR, "reports", f"{wrapper.replace('+', '_')}_significance.{suffix}")
+def store_path(wrapper, suffix, base="raw"):
+    """reports/<wrapper>_significance.* against the baseline, reports/<wrapper>_vs_<base>_significance.* otherwise."""
+    name = wrapper if base == "raw" else f"{wrapper}_vs_{base}"
+    return os.path.join(CUR_DIR, "reports", f"{name.replace('+', '_')}_significance.{suffix}")
 
 
-def load_store(wrapper):
+def load_store(wrapper, base="raw"):
     try:
-        with open(store_path(wrapper, "json"), "r", encoding="utf-8") as f:
+        with open(store_path(wrapper, "json", base), "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return {}
 
 
-def save_store(wrapper, store):
-    os.makedirs(os.path.dirname(store_path(wrapper, "json")), exist_ok=True)
-    with open(store_path(wrapper, "json"), "w", encoding="utf-8") as f:
+def save_store(wrapper, store, base="raw"):
+    os.makedirs(os.path.dirname(store_path(wrapper, "json", base)), exist_ok=True)
+    with open(store_path(wrapper, "json", base), "w", encoding="utf-8") as f:
         json.dump(store, f, indent=1)
 
 
@@ -418,10 +421,10 @@ def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=Fa
     device = device or default_device()
     import fcntl  # one writer at a time: detached per-cell runs from the dashboard may overlap
 
-    os.makedirs(os.path.dirname(store_path(wrapper, "json")), exist_ok=True)
-    lock = open(store_path(wrapper, "lock"), "w")
+    os.makedirs(os.path.dirname(store_path(wrapper, "json", base)), exist_ok=True)
+    lock = open(store_path(wrapper, "lock", base), "w")
     fcntl.flock(lock, fcntl.LOCK_EX)
-    store = load_store(wrapper)
+    store = load_store(wrapper, base)
     for model, ds in cells:
         key = f"{model}/{ds}"
         if not all(os.path.exists(ckpt_path(ckpt_dir, model, ds, t)) for t in (base, wrapper)):
@@ -435,11 +438,11 @@ def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=Fa
             print(f"  [significance] {key} failed: {type(e).__name__}: {e}")
             continue
         finalize(store)
-        save_store(wrapper, store)
+        save_store(wrapper, store, base)
         if on_cell:
             on_cell(store[key], list(store.values()))
     finalize(store)
-    save_store(wrapper, store)
+    save_store(wrapper, store, base)
     fcntl.flock(lock, fcntl.LOCK_UN)
     lock.close()
     return list(store.values())
@@ -455,10 +458,10 @@ def verdict(p_adj, rel):
     return ("\u00b7 N.S.", COLORS["muted"])
 
 
-def write_report(wrapper, cells, device_name="-"):
+def write_report(wrapper, cells, device_name="-", base="raw"):
     """reports/<wrapper>_significance.md (HTML tables, same style as baseline.md)."""
     lines = report_header(
-        f"MMRec Significance: {wrapper} vs Baseline",
+        f"MMRec Significance: {wrapper} vs {'Baseline' if base == 'raw' else base}",
         [("Generated on", time.strftime("%Y-%m-%d %H:%M:%S")), ("Device", device_name)],
         "Per-user paired tests on the test split (same users, same checkpoints as the reports). "
         "p = paired Wilcoxon (two-sided); Holm-adjusted over all cells per metric; "
@@ -473,7 +476,7 @@ def write_report(wrapper, cells, device_name="-"):
         wins = sum(c[m]["rel"] > 0 for c in cells)
         lines.append(f"\n## {m.upper()}\n\nHigher in **{wins}/{len(cells)}** cells; significantly better: **{sig}**, "
                      f"significantly worse: **{worse}**.\n")
-        header = [[H("Dataset", 2), H("Model", 2), H("Baseline", 2), H(wrapper, 2), H("\u0394", 2),
+        header = [[H("Dataset", 2), H("Model", 2), H("Baseline" if base == "raw" else base, 2), H(wrapper, 2), H("\u0394", 2),
                    H("95% CI (rel.)", 2), H("p (Wilcoxon)", 2), H("p (Holm)", 2), H("Verdict", 2)]]
         groups = []
         for ds in sorted(rows_by_ds, key=str.lower):
@@ -490,10 +493,10 @@ def write_report(wrapper, cells, device_name="-"):
                 ])
             groups.append((ds.upper(), rows))
         lines.append(html_table(header, groups))
-    os.makedirs(os.path.dirname(store_path(wrapper, "md")), exist_ok=True)
-    with open(store_path(wrapper, "md"), "w", encoding="utf-8") as f:
+    os.makedirs(os.path.dirname(store_path(wrapper, "md", base)), exist_ok=True)
+    with open(store_path(wrapper, "md", base), "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
-    return store_path(wrapper, "md")
+    return store_path(wrapper, "md", base)
 
 
 def main(argv=None):
@@ -504,6 +507,9 @@ def main(argv=None):
     ap.add_argument("--checkpoint_dir", default=os.path.join(CUR_DIR, "saved"))
     ap.add_argument("--split", default="test", choices=["valid", "test"])
     ap.add_argument("--force", action="store_true", help="re-score the checkpoints and redo every test")
+    ap.add_argument("--vs", default="raw", metavar="TAG",
+                    help="compare against another wrapper's checkpoints instead of the baseline, e.g. "
+                         "`-w muse --vs weave` tests MUSE against WEAVE (default: raw = the baseline)")
     args = ap.parse_args(argv)
 
     wrapper = args.wrapper.lower()
@@ -521,11 +527,13 @@ def main(argv=None):
         r = c["recall@20"]
         print(f"  {c['model']:>12s}/{c['dataset']:<9s} R@20 {r['base']:.4f} -> {r['treat']:.4f} ({r['rel']*100:+.2f}%)  p={fmt_p(r['p_wilcoxon'])}")
 
-    result = evaluate_cells(wrapper, cells, args.checkpoint_dir, split=args.split, force=args.force, on_cell=show)
+    base = args.vs.lower()
+    result = evaluate_cells(wrapper, cells, args.checkpoint_dir, split=args.split, force=args.force, on_cell=show,
+                            base=base)
     if not result:
-        print(f"No cell has both a raw and a '{wrapper}' checkpoint in {args.checkpoint_dir}.")
+        print(f"No cell has both a '{base}' and a '{wrapper}' checkpoint in {args.checkpoint_dir}.")
         return 1
-    print("report:", write_report(wrapper, result))
+    print("report:", write_report(wrapper, result, base=base))
     return 0
 
 

@@ -1,4 +1,4 @@
-# CRAFT-MMRec Baseline Report (Raw Features)
+# WrapRec Baseline Report (Raw Features)
 
 *Generated on: 2026-11-11 21:55:55* | *Device: NVIDIA CUDA (NVIDIA RTX PRO 6000 Blackwell Server Edition)* | *Mode: Raw*
 

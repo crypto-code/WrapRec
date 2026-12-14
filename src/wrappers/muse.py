@@ -38,9 +38,10 @@ from .weave import WeaveWrapper
 
 @register_wrapper('muse')
 class MuseWrapper(WeaveWrapper):
-    """WEAVE plus distillation of the content scorer into the backbone (see the module docstring)."""
+    """WEAVE plus score distillation of the content scorer into the backbone on non-training items."""
     tag = 'muse'
     side = 'both'
+    extra_term_names = ('score KD',)
 
     def __init__(self, config, dataloader, backbone):
         super().__init__(config, dataloader, backbone)

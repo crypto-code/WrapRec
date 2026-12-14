@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# CRAFT-MMRec: Baseline Runner
+# WrapRec: Baseline Runner
 # Stores the optimal model hyperparameters and trains the recommenders on the raw
 # features (python main.py -m ... -d ...). Checkpoints go to saved/baseline/, results to
 # reports/baseline_results.json and reports/baseline.md.
@@ -339,7 +339,7 @@ if [ "${DATASETS,,}" = "all" ]; then
 fi
 
 echo "=================================================================="
-echo "  CRAFT-MMRec Baseline Runner (raw features)"
+echo "  WrapRec Baseline Runner (raw features)"
 echo "  Models:   $MODELS"
 echo "  Datasets: $DATASETS"
 echo "  Epochs:   $EPOCHS (patience: $STOPPING_STEP)"

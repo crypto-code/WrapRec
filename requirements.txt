@@ -1,5 +1,5 @@
 # ==============================================================================
-# CRAFT-MMRec: Universal Dependencies
+# WrapRec: Universal Dependencies
 # Supports macOS (Metal MPS / CPU) and Linux/Windows (NVIDIA CUDA / CPU)
 #
 # CUDA Installation Note (for NVIDIA GPU systems):

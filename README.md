@@ -1,6 +1,8 @@
-# CRAFT-MMRec
+# WrapRec
 
-A small benchmark for multimodal recommenders, built on [MMRec](https://github.com/enoche/MMRec): the same backbone trained on its raw features (**baseline**) versus the same backbone inside a **wrapper** that is trained together with it from scratch (**improved**). Two scripts, two kinds of report.
+A wrapper framework for multimodal recommender backbones. Wrap any recommender (VBPR, MGCN, FREEDOM, ...) in a stackable, jointly-trained plug-in - adapters, distillation, content scorers - and benchmark improved vs. baseline on Amazon 5-core. Built on [MMRec](https://github.com/enoche/MMRec).
+
+The same backbone is trained on its raw features (**baseline**) versus the same backbone inside a **wrapper** that is trained together with it from scratch (**improved**). Two scripts, two kinds of report. Formerly `CRAFT-MMRec`.
 
 ## Data and models
 

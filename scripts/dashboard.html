@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CRAFT-MMRec · live</title>
+<title>WrapRec · live</title>
 <style>
 @font-face { font-family: "Ubuntu"; font-weight: 400; font-style: normal; font-display: swap; src: local("Ubuntu"), url(/fonts/ubuntu-400.woff2) format("woff2"); }
 @font-face { font-family: "Ubuntu"; font-weight: 500; font-style: normal; font-display: swap; src: local("Ubuntu"), url(/fonts/ubuntu-500.woff2) format("woff2"); }
@@ -118,7 +118,7 @@ td.sep, th.sep { border-left: 1px solid var(--grid); }
 </head>
 <body>
 <header>
-  <h1>CRAFT-MMRec <span class="mut">· live</span></h1>
+  <h1>WrapRec <span class="mut">· live</span></h1>
   <span id="runchips"></span>
   <span class="chip" id="sess"></span>
   <span class="chip" id="dev"></span>
@@ -237,7 +237,7 @@ function inspected() {  // {key, model, dataset, curve, graph, live, auto}
   const x = view.extra[key + "|" + snap.wrapper];
   const [dataset, model] = key.split("/");
   // graph: the one saved when this cell was trained (real parameter counts), else rebuilt from the wrapper sources
-  return { key, dataset, model, curve: x?.curve || [], graph: x?.graph || snap.graphs?.[key] || synthGraph(key), live: false, auto: !view.cell };
+  return { key, dataset, model, curve: x?.curve || [], terms: x?.terms || null, graph: x?.graph || snap.graphs?.[key] || synthGraph(key), live: false, auto: !view.cell };
 }
 function storedCard() {  // the inspected cell's stored result (a skipped cell never trains, so this is all there is)
   const v = inspected(); if (!v || v.live) return "";
@@ -272,7 +272,7 @@ function renderNow() {
       <div class="bar" style="margin:10px 0 2px"><i style="width:${c.total_batches ? 100 * c.batch / c.total_batches : 0}%"></i></div>
       <div class="mut" style="font-size:11.5px">epoch ${c.epoch} · batch ${c.batch}/${c.total_batches || "?"} (up to ${c.total_epochs} epochs, early stopping)</div>
       <div class="now">
-        <div class="kpi"><div class="l">batch loss</div><div class="v">${c.loss == null ? "-" : c.loss.toFixed(4)}</div><div class="s">${c.epoch_sec ? c.epoch_sec + " s / epoch" : ""}</div></div>
+        <div class="kpi"><div class="l">batch loss (total)</div><div class="v">${c.loss == null ? "-" : c.loss.toFixed(4)}</div><div class="s">${c.epoch_sec ? c.epoch_sec + " s / epoch" : ""}</div></div>
         <div class="kpi"><div class="l">best valid R@20</div><div class="v">${f4(c.best_valid)}</div><div class="s">${best ? `epoch ${best.epoch}${since ? ` · ${since} ago` : " · now"}` : ""}</div></div>
         <div class="kpi"><div class="l">test R@20 at best</div><div class="v">${f4(cur)}</div><div class="s">${rel != null ? `<span class="${rel >= 0 ? "good" : "bad"}">${rel >= 0 ? "▲" : "▼"} ${pct(rel).slice(1)}</span> vs baseline ${f4(bt)}` : bt ? "baseline " + f4(bt) : ""}</div></div>
         <div class="kpi"><div class="l">test N@20 at best</div><div class="v">${f4(c.best_test?.["ndcg@20"])}</div><div class="s">${b ? "baseline " + f4(b["ndcg@20"]) : ""}</div></div>
@@ -326,7 +326,7 @@ function diagram() {
   s += "</svg>";
   const last = v.curve?.length ? v.curve[v.curve.length - 1].loss : null;
   const tr = g.levels.reduce((a, l) => a + (l.params || 0), 0);
-  const loss = `<span>Loss = ${last && last.length > 1 ? last.map((x, i) => `<span class="chip">term ${i + 1}: ${x.toFixed(4)}</span>`).join(" + ") : last ? `<span class="chip">${last[0].toFixed(4)}</span>` : "backbone loss" + (g.levels.length ? " + wrapper terms" : "")}</span>
+  const loss = `<span>Loss = ${last && last.length > 1 ? last.map((x, i) => `<span class="chip">${esc((v.terms && v.terms[i]) || "term " + (i + 1))}: ${x.toFixed(4)}</span>`).join(" + ") : last ? `<span class="chip">${last[0].toFixed(4)}</span>` : "backbone loss" + (g.levels.length ? " + wrapper terms" : "")}</span>
     <span class="mut">${g.total_params != null ? `· ${nfmt(g.total_params)} params total${g.levels.length ? ` (wrapper ${nfmt(tr)})` : ""}` : "· structure only: parameter counts are saved the first time the model is built"}</span>
     ${g.levels.slice().reverse().map(l => `<div style="flex-basis:100%;font-size:12px"><b>${esc(l.name)}</b> <span class="mut">${esc(l.side)}</span> - ${esc(l.doc)}</div>`).join("")}`;
   return { html: s, loss };
@@ -386,8 +386,8 @@ function renderCharts() {
   put("legA", sA.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join("") + (refs.length ? `<span><i style="background:${cb}"></i>baseline (stored, final)</span>` : "") + (best ? '<span>○ best epoch</span>' : ""));
   const nparts = curve.length ? Math.max(...curve.map(c => c.loss.length)) : 0;
   const sB = [{ name: nparts > 1 ? "total loss" : "train loss", color: cl, pts: curve.map(c => ({ x: c.epoch, y: c.loss.reduce((a, b) => a + b, 0) })) }];
-  if (nparts > 1) { const pal = [cw, cv, cb, "#e87ba4"]; for (let i = 0; i < Math.min(nparts, 4); i++) sB.push({ name: "term " + (i + 1), color: pal[i], w: 1.2, dash: true, pts: curve.map(c => ({ x: c.epoch, y: c.loss[i] })) }); }
-  lineChart("chartB", sB, { label: "training loss per epoch", fmt: y => y.toFixed(3), empty: v && !v.live ? "no curve recorded" : "no epochs yet" });
+  if (nparts > 1) { const pal = [cw, cv, cb, "#e87ba4", "#8e6bd1", "#c9a227"]; for (let i = 0; i < Math.min(nparts, 6); i++) sB.push({ name: (v && v.terms && v.terms[i]) || "term " + (i + 1), color: pal[i], w: 1.2, dash: true, pts: curve.map(c => ({ x: c.epoch, y: c.loss[i] })) }); }
+  lineChart("chartB", sB, { label: "training loss, mean per batch", fmt: y => y.toFixed(3), empty: v && !v.live ? "no curve recorded" : "no epochs yet" });
   put("legB", sB.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join(""));
 }
 // hover: nearest epoch, all series at once

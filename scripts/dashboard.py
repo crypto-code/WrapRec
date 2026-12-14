@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # coding: utf-8
 """
-CRAFT-MMRec live dashboard: one page showing what ./run_baseline.sh / ./run_improved.sh are doing right now.
+WrapRec live dashboard: one page showing what ./run_baseline.sh / ./run_improved.sh are doing right now.
 
 Started automatically by both run scripts (scripts/start_dashboard.sh); it can also run on its own:
     python scripts/dashboard.py [--port 8765] [--host 127.0.0.1] [--live_dir reports/live]
@@ -270,7 +270,7 @@ def serve(args):
     port = server.server_address[1]
     with open(os.path.join(args.live_dir, "dashboard.pid"), "w") as f:  # read by scripts/start_dashboard.sh
         f.write(f"{os.getpid()} {port}")
-    print(f"CRAFT-MMRec dashboard on http://{args.host}:{port}  (state: {args.live_dir})", flush=True)
+    print(f"WrapRec dashboard on http://{args.host}:{port}  (state: {args.live_dir})", flush=True)
 
     def stop(*_):
         raise SystemExit(0)

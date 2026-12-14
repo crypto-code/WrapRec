@@ -217,8 +217,10 @@ class Trainer(AbstractTrainer):
                 and (batch_idx % 2 == 0 or batch_idx == total_batches - 1)
             ):
                 batch_loss_val = (
-                    losses[0].item() if isinstance(losses, tuple) else losses.item()
-                )
+                    sum(x.item() for x in losses) if isinstance(losses, tuple) else losses.item()
+                )  # the total that is back-propagated, not just the first term
+                if batch_idx == 0 and getattr(self.monitor, "live", None):
+                    self.monitor.live.set_terms(getattr(self.model, "term_names", None))
                 self.monitor.update_batch(batch_idx + 1, total_batches, batch_loss_val)
 
             if self.mg and batch_idx % self.beta == 0:
