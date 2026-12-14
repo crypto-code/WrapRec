@@ -1,4 +1,9 @@
-# WrapRec: A Wrapper Framework for Multimodal Recommender Backbones
+<div>
+  <h1>
+    <img src="./images/logo.png" height=80px align="left"/>
+    WrapRec: Model-Agnostic Plug-In Wrappers<br/>for Multimodal Recommendation
+  </h1>
+</div>
 
 WrapRec is a wrapper framework for multimodal recommender backbones. It wraps any recommender (such as VBPR, MGCN, or FREEDOM) in a stackable, jointly trained plug-in for adapters, distillation, or content scoring. It then benchmarks each wrapped model against its raw baseline on Amazon 5-core datasets.
 
