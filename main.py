@@ -192,7 +192,7 @@ def main():
     if args.report_file:
         report_paths[mode_tag].append(args.report_file)
 
-    # Stored results (benchmark_history.json -> <wrapper>_results.json -> the report's own table) mean a cell is
+    # Stored results (the mode's own <baseline|wrapper>_results.json -> legacy benchmark_history.json -> the report's own table) mean a cell is
     # already done: it is not retrained (--force_retrain does that), its result is just carried into the reports.
     stored = load_results(os.path.join(CUR_DIR, 'reports'), mode_tag)
 
@@ -203,7 +203,7 @@ def main():
         is_completed = is_done(hist_rec)
 
         if is_completed and not args.force_retrain:
-            src = {'history': 'benchmark_history.json', 'json': 'results json', 'report': 'report table'}.get(hist_rec.get('_source'), 'stored')
+            src = {'json': 'results json', 'history': 'benchmark_history.json', 'report': 'report table'}.get(hist_rec.get('_source'), 'stored')
             monitor.console.print(f"\n[bold green]⏭ Skipping {model_name} on {dataset_name} ({mode_tag}): result already stored ({src}); --force_retrain to redo.[/bold green]")
             monitor.render_single_job_result(hist_rec)
             monitor.results_ledger.append(hist_rec)

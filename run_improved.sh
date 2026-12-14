@@ -7,8 +7,8 @@
 # Checkpoints: saved/<wrapper>/<M>-<ds>-<wrapper>-best.pth (stack a+b -> saved/a_b/; baseline weights are in saved/baseline/); results: reports/<wrapper>_results.md
 # (same layout as reports/baseline.md, plus a "<wrapper> vs Baseline" section) and
 # reports/<wrapper>_results.json. With no -m / -d it covers ALL models on ALL datasets (cells a
-# wrapper does not support are SKIPPED). A cell whose result is already stored (benchmark_history.json,
-# <wrapper>_results.json or <wrapper>_results.md) is not retrained; --force_retrain redoes it.
+# wrapper does not support are SKIPPED). A cell whose result is already stored (<wrapper>_results.json
+# or <wrapper>_results.md) is not retrained; --force_retrain redoes it.
 #
 # Usage Examples:
 #   ./run_improved.sh --wrapper adapter                       # all models x all datasets

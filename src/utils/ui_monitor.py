@@ -712,8 +712,7 @@ class TrainingStudioMonitor:
             self.console.print(summary_table)
 
     def export_html_markdown_report(self, output_paths):
-        """Persist benchmark history and write one Markdown report per feature mode."""
-        import json
+        """Write one Markdown report and one results JSON per feature mode."""
 
         if isinstance(output_paths, dict):
             mode_paths = {}
@@ -728,57 +727,28 @@ class TrainingStudioMonitor:
         if not first_paths:
             return
 
-        history_file = os.path.join(
-            os.path.dirname(os.path.abspath(first_paths[0])), "benchmark_history.json"
-        )
-        history_records = []
-        if os.path.exists(history_file):
-            try:
-                with open(history_file, "r", encoding="utf-8") as f:
-                    history_records = json.load(f)
-            except Exception:
-                history_records = []
-
-        seen = {}
-        for r in history_records:
-            seen[
-                (
-                    r["dataset"].lower(),
-                    r["model"].lower(),
-                    r.get("feature_mode", "raw").lower(),
-                )
-            ] = r
-        # results that exist only in a report / <wrapper>_results.json (history lost or never written) are carried
-        # over too: the reports are rewritten from this set, so they must not shrink to the cells run just now
         reports_dir = os.path.dirname(os.path.abspath(first_paths[0]))
+        # Every mode keeps its own results file (baseline_results.json, <wrapper>_results.json). The stored results of
+        # each mode are loaded (json, legacy history, report table), so the reports never shrink to the cells run just
+        # now; the raw mode is loaded too because the "vs baseline" section of a wrapper report needs it.
+        seen = {}
         for mode in set(mode_paths) | {"raw"}:
             for (ds, model), r in load_results(reports_dir, mode).items():
-                seen.setdefault((ds, model, mode), r)
+                seen[(ds, model, mode)] = r
         for r in self.results_ledger:
-            seen[
-                (
-                    r["dataset"].lower(),
-                    r["model"].lower(),
-                    r.get("feature_mode", "raw").lower(),
-                )
-            ] = r
+            seen[(r["dataset"].lower(), r["model"].lower(), r.get("feature_mode", "raw").lower())] = r
 
         all_records = [{k: v for k, v in r.items() if not k.startswith("_")} for r in seen.values()]
         for r in all_records:
             r.setdefault("feature_mode", "raw")
-        try:
-            with open(history_file, "w", encoding="utf-8") as f:
-                json.dump(all_records, f, indent=2)
-        except Exception:
-            pass
 
         updated_paths = []
         for mode, paths in mode_paths.items():
             content = render_benchmark_markdown(all_records, mode, self.device_name)
             if content is None:
                 continue
-            try:  # <wrapper>_results.json next to its report: a second copy that can restore the results
-                save_mode_json(os.path.dirname(os.path.abspath(first_paths[0])), mode, all_records)
+            try:  # the mode's own results file (baseline_results.json / <wrapper>_results.json)
+                save_mode_json(reports_dir, mode, all_records)
             except OSError:
                 pass
             for p in paths:

@@ -17,7 +17,7 @@ The experiment registry has 21 models: 17 that read item features (ItemKNNCBF, V
 
 ## Baseline results (Recall@20 / NDCG@20)
 
-Test results of the 21 models on raw features (`reports/baseline.md`, `reports/benchmark_history.json`, 84 records; Recall/NDCG@10/50 are in the report).
+Test results of the 21 models on raw features (`reports/baseline.md`, `reports/baseline_results.json`, 84 records; Recall/NDCG@10/50 are in the report).
 
 | Model | Baby | Sports | Clothing | Elec |
 | :--- | :---: | :---: | :---: | :---: |
@@ -106,7 +106,7 @@ scripts/             significance tests, live dashboard
 src/wrappers/        wrapper base class and the wrappers
 src/models/          backbones
 src/common/          trainer, base recommender, losses
-reports/             baseline.md, <wrapper>_results.md, benchmark_history.json
+reports/             baseline.md + baseline_results.json, <wrapper>_results.md + <wrapper>_results.json
 saved/               checkpoints (gitignored)
 data/                datasets (gitignored)
 ```

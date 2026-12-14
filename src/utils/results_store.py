@@ -1,17 +1,18 @@
 # coding: utf-8
 """Where finished results live, and how to get them back (python standard library only).
 
-A cell (dataset, model, mode) is "done" when a stored result exists, so nothing has to be retrained. Sources, first
-hit wins per (dataset, model):
+A cell (dataset, model, mode) is "done" when a stored result exists, so nothing has to be retrained. Every mode has
+its own results file next to its report: ``reports/baseline_results.json`` (+ ``baseline.md``) for the raw backbones and
+``reports/<wrapper>_results.json`` (+ ``<wrapper>_results.md``) for a wrapper (``+`` -> ``_``). Sources, first hit wins
+per (dataset, model):
 
-  1. ``reports/benchmark_history.json``   every record of every mode (``feature_mode`` = ``raw`` or the wrapper name)
-  2. ``reports/<stem>.json``              one mode only; written next to its report for wrapper runs
-  3. ``reports/<stem>.md``                the HTML table itself (a copy of a report is enough to restore its results)
+  1. ``reports/<name>_results.json``      the mode's own results file (``baseline_results.json`` for raw)
+  2. ``reports/benchmark_history.json``   legacy single file holding every mode; still read so old runs are not lost,
+                                          never written any more
+  3. ``reports/<report>.md``              the HTML table itself (a copy of a report is enough to restore its results)
 
 Checkpoints are kept per mode: ``saved/baseline/`` for the raw backbones, ``saved/<wrapper>/`` for a wrapper
 (``+`` -> ``_``); see ``ckpt_file`` / ``find_ckpt``.
-
-where ``<stem>`` is ``baseline`` for the raw backbones and ``<wrapper>_results`` otherwise (``+`` becomes ``_``).
 """
 import json
 import os
@@ -28,8 +29,15 @@ def mode_of(wrapper):
 
 
 def stem(mode):
+    """File stem of a mode's report: ``baseline`` for the raw backbones, ``<wrapper>_results`` otherwise."""
     mode = mode_of(mode)
     return 'baseline' if mode == 'raw' else f"{mode.replace('+', '_')}_results"
+
+
+def json_stem(mode):
+    """File stem of a mode's results file: ``baseline_results`` for the raw backbones, ``<wrapper>_results``."""
+    mode = mode_of(mode)
+    return 'baseline_results' if mode == 'raw' else stem(mode)
 
 
 def ckpt_subdir(mode):
@@ -106,7 +114,7 @@ def parse_report(path, mode):
 
 
 def load_results(reports_dir, mode):
-    """-> {(dataset.lower(), model.lower()): record} for one mode, merged over the three sources."""
+    """-> {(dataset.lower(), model.lower()): record} for one mode, merged over the three sources (see the module doc)."""
     mode = mode_of(mode)
     found = {}
 
@@ -119,9 +127,9 @@ def load_results(reports_dir, mode):
             if key not in found:
                 found[key] = dict(r, feature_mode=mode, _source=source)
 
+    add(_read_json(os.path.join(reports_dir, json_stem(mode) + '.json')), 'json')
     history = _read_json(os.path.join(reports_dir, 'benchmark_history.json')) or []
     add([r for r in history if str(r.get('feature_mode', 'raw')).lower() == mode], 'history')
-    add(_read_json(os.path.join(reports_dir, stem(mode) + '.json')), 'json')
     add(parse_report(os.path.join(reports_dir, stem(mode) + '.md'), mode), 'report')
     return found
 
@@ -135,15 +143,14 @@ def is_done(record):
 
 
 def save_mode_json(reports_dir, mode, records):
-    """Write ``reports/<stem>.json`` for a wrapper mode (the raw mode already has benchmark_history.json)."""
+    """Write ``reports/<json_stem>.json`` (``baseline_results.json`` / ``<wrapper>_results.json``) with the records of
+    one mode, sorted by dataset and model. Returns the path, or None when there is nothing to write."""
     mode = mode_of(mode)
-    if mode == 'raw':
-        return None
     rows = [{k: v for k, v in r.items() if not k.startswith('_')} for r in records
             if str(r.get('feature_mode', 'raw')).lower() == mode]
     if not rows:
         return None
-    path = os.path.join(reports_dir, stem(mode) + '.json')
+    path = os.path.join(reports_dir, json_stem(mode) + '.json')
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(sorted(rows, key=lambda r: (r['dataset'].lower(), r['model'].lower())), f, indent=2)

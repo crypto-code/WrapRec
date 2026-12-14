@@ -9,7 +9,7 @@ Started automatically by both run scripts (scripts/start_dashboard.sh); it can a
 
 It is a read-only viewer (python standard library only). Training processes write <live_dir>/state.json
 (src/utils/live_state.py); this server streams it, together with the stored results in
-the stored results (reports/benchmark_history.json, falling back to reports/<wrapper>_results.json / the report
+the stored results (reports/baseline_results.json and reports/<wrapper>_results.json, falling back to the legacy benchmark_history.json / the report
 tables baseline.md and <wrapper>_results.md), the saved model diagrams (reports/model_graphs.json) and the paired
 tests in reports/<wrapper>_significance.json, to
 scripts/dashboard.html over Server-Sent Events (the page falls back to polling /api/snapshot).
@@ -116,7 +116,7 @@ class Snapshot:
     def __init__(self, live_dir):
         self.live_dir = live_dir
         self.state_path = os.path.join(live_dir, "state.json")
-        self.history_path = os.path.join(REPORTS, "benchmark_history.json")
+        self.history_path = os.path.join(REPORTS, "benchmark_history.json")  # legacy single file, still read
         self.graphs_path = os.path.join(REPORTS, "model_graphs.json")
         self._lock = threading.Lock()
         self._cache = {}  # wrapper -> (signature, version, doc); one entry per viewed wrapper
@@ -124,7 +124,8 @@ class Snapshot:
     def _inputs(self, wrapper):
         paths = [self.state_path, self.history_path, self.graphs_path]
         for mode in {"raw", wrapper or "raw"}:  # the stored results: history, <stem>.json, <stem>.md
-            paths += [os.path.join(REPORTS, results_store.stem(mode) + ext) for ext in (".json", ".md")]
+            paths += [os.path.join(REPORTS, results_store.json_stem(mode) + ".json"),
+                      os.path.join(REPORTS, results_store.stem(mode) + ".md")]
         paths += sorted(glob.glob(os.path.join(ROOT, "src", "wrappers", "*.py")))
         if wrapper and wrapper != "raw":
             paths.append(os.path.join(REPORTS, f"{wrapper.replace('+', '_')}_significance.json"))
@@ -148,10 +149,11 @@ class Snapshot:
         history = read_json(self.history_path, []) or []
         files = {os.path.basename(p).rsplit("_results.", 1)[0].replace("_", "+")
                  for p in glob.glob(os.path.join(REPORTS, "*_results.json")) + glob.glob(os.path.join(REPORTS, "*_results.md"))}
+        files.discard("baseline")  # baseline_results.json is the raw mode, not a wrapper
         modes = sorted({r.get("feature_mode", "raw") for r in history} | {"raw"} | files)
         fields = METRIC_KEYS + ("status", "epochs", "time_taken", "time_sec", "best_valid_r20")
 
-        def index(mode):  # stored results of a mode: history, then <stem>.json, then the report table
+        def index(mode):  # stored results of a mode: its results json, legacy history, then the report table
             return {f"{r['dataset']}/{r['model']}": {k: r.get(k) for k in fields}
                     for r in results_store.load_results(REPORTS, mode).values()}
         sig = {}
