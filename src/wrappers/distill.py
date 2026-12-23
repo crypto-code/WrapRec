@@ -21,6 +21,9 @@ class HeadDistillWrapper(HeadWrapper):
 
     @classmethod
     def supports(cls, backbone, config):
+        ok, reason = super().supports(backbone, config)
+        if not ok:
+            return ok, reason
         if not any(p.requires_grad for p in backbone.parameters()):
             return False, 'backbone has no trainable parameters to distil into'
         return True, ''
@@ -42,6 +45,8 @@ class HeadDistillWrapper(HeadWrapper):
         bl = self.backbone_loss(interaction)
         parts = tuple(bl) if isinstance(bl, (tuple, list)) else (bl,)
         head_loss = self.head_loss(interaction)
+        if self.kd_weight <= 0:
+            return parts + (head_loss, head_loss.detach() * 0)
         users = interaction[0]
         self.steps += 1
         student, teacher = self.forward(interaction)

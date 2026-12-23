@@ -10,7 +10,7 @@ A baseline is the selected backbone trained without a wrapper. Compare it with t
 | `-m multimodal` | `ItemKNNCBF`, `VBPR`, `GRCN`, `MGCN`, `MSCA`, `MVGAE`, `SLMRec`, `SMORE`, `MMGCN`, `FREEDOM`, `PGL`, `DualGNN`, `BM3`, `LGMRec`, `DRAGON`, `MMGCF`, `LATTICE` | [VBPR](../src/models/vbpr.py) for input or score wrappers with negatives, [BM3](../src/models/bm3.py) for testing the no-negative batch path, [FREEDOM](../src/models/freedom.py) for testing feature graph refresh. |
 | `-m all` | Both groups above | Use an explicit model and dataset first, then expand the sweep. |
 
-The groups describe which models use features in their recommender. Feature loading itself is controlled by the backbone's config: BPR and LightGCN turn it off, while LayerGCN and SELFCFED_LGN inherit the default multimodal loader setting even though their scoring is ID-only. Inspect the actual [backbone hooks](WRAPPERS.md#read-or-change-backbone-inputs) before assuming a wrapper can change its scores through an input feature transform. [`ItemKNNCBF`](../src/models/itemknncbf.py) computes a fixed score matrix and returns a zero loss; a feature-only adapter cannot learn through that loss.
+The ID-only backbones turn off modality loading. Inspect the [backbone hooks](WRAPPERS.md#read-or-change-backbone-inputs) before assuming a wrapper can change its scores through an input feature transform. [`ItemKNNCBF`](../src/models/itemknncbf.py) fixes its item neighbors at construction and computes scores per user batch. Its zero loss has no training gradient, so use a separate trainable scorer if wrapping it.
 
 ## Compare the same cell
 

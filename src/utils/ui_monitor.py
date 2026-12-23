@@ -133,11 +133,9 @@ def report_header(title, *meta_lines):
 
 
 def detect_device():
-    if torch.cuda.is_available():
-        return f"NVIDIA CUDA ({torch.cuda.get_device_name(0)})"
-    if torch.backends.mps.is_available():
-        return "Apple Silicon / AMD GPU (MPS, Metal 3)"
-    return "CPU"
+    from utils.device import device_label, resolve_device
+
+    return device_label(resolve_device())
 
 
 def render_benchmark_markdown(records, mode, device_name):

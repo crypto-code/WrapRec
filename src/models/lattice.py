@@ -19,10 +19,12 @@ import torch.nn.functional as F
 
 from common.abstract_recommender import GeneralRecommender
 from common.loss import BPRLoss, EmbLoss, L2Loss
-from utils.utils import build_sim, compute_normalized_laplacian, build_knn_neighbourhood
+from utils.graph_ops import edge_mm, knn_coo, topk_neighbors
 
 
 class LATTICE(GeneralRecommender):
+    feature_graph_attributes = ('image_original_adj', 'text_original_adj')
+
     def __init__(self, config, dataset):
         super(LATTICE, self).__init__(config, dataset)
 
@@ -94,8 +96,6 @@ class LATTICE(GeneralRecommender):
         self.softmax = nn.Softmax(dim=0)
 
     def rebuild_feature_graphs(self, use_cache=False):
-        from utils.utils import build_knn_sparse_laplacian
-
         dataset_path = self._dataset_path
         image_adj_file = os.path.join(
             self.cache_dir(dataset_path),
@@ -107,29 +107,29 @@ class LATTICE(GeneralRecommender):
         )
         if self.v_feat is not None:
             if use_cache and os.path.exists(image_adj_file):
-                image_adj = torch.load(image_adj_file)
+                image_adj = torch.load(image_adj_file, map_location='cpu', weights_only=True)
                 if not image_adj.is_sparse:
                     image_adj = image_adj.to_sparse_coo().coalesce()
             else:
-                _, _, image_adj = build_knn_sparse_laplacian(
-                    self.image_embedding.weight.detach(), topk=self.knn_k
-                )
+                image_adj = knn_coo(self.image_embedding.weight, self.knn_k, epsilon=1e-7)
                 if use_cache:
                     torch.save(image_adj.cpu(), image_adj_file)
-            self.image_original_adj = self.sparse_adj_to_device(image_adj)
+            self.image_original_adj = self._edges(image_adj)
 
         if self.t_feat is not None:
             if use_cache and os.path.exists(text_adj_file):
-                text_adj = torch.load(text_adj_file)
+                text_adj = torch.load(text_adj_file, map_location='cpu', weights_only=True)
                 if not text_adj.is_sparse:
                     text_adj = text_adj.to_sparse_coo().coalesce()
             else:
-                _, _, text_adj = build_knn_sparse_laplacian(
-                    self.text_embedding.weight.detach(), topk=self.knn_k
-                )
+                text_adj = knn_coo(self.text_embedding.weight, self.knn_k, epsilon=1e-7)
                 if use_cache:
                     torch.save(text_adj.cpu(), text_adj_file)
-            self.text_original_adj = self.sparse_adj_to_device(text_adj)
+            self.text_original_adj = self._edges(text_adj)
+
+    def _edges(self, adj):
+        adj = adj.coalesce()
+        return adj.indices().to(self.device), adj.values().to(self.device)
 
     def pre_epoch_processing(self):
         self.build_item_graph = True
@@ -138,6 +138,7 @@ class LATTICE(GeneralRecommender):
         super().train(mode)
         if not mode:
             self.build_item_graph = True
+        return self
 
     def get_adj_mat(self):
         R = self.interaction_matrix.tocsr()
@@ -164,27 +165,15 @@ class LATTICE(GeneralRecommender):
         shape = torch.Size(sparse_mx.shape)
         return torch.sparse_coo_tensor(indices, values, shape)
 
-    def _knn_edges(self, feats, chunk_size=2048):
+    def _knn_edges(self, feats):
         """Top-k cosine neighbours of every item (self included), WITHOUT normalisation.
 
         Sparse, chunked equivalent of upstream `build_knn_neighbourhood(build_sim(feats))`;
         the returned similarity values stay differentiable w.r.t. `feats` (as upstream topk).
         """
         feats_norm = F.normalize(feats, p=2, dim=-1)
-        n = feats_norm.size(0)
-        with torch.no_grad():
-            knn_ind = torch.cat(
-                [
-                    torch.topk(
-                        torch.mm(feats_norm[s : s + chunk_size], feats_norm.t()),
-                        self.knn_k,
-                        dim=-1,
-                    )[1]
-                    for s in range(0, n, chunk_size)
-                ],
-                dim=0,
-            )
-        row = torch.arange(n, device=feats.device).unsqueeze(1).expand(-1, self.knn_k)
+        knn_ind, _ = topk_neighbors(feats_norm, self.knn_k)
+        row = torch.arange(feats_norm.size(0), device=feats.device).unsqueeze(1).expand_as(knn_ind)
         knn_val = (feats_norm[row] * feats_norm[knn_ind]).sum(dim=-1)
         return torch.stack(
             [row.reshape(-1), knn_ind.reshape(-1)], dim=0
@@ -199,76 +188,43 @@ class LATTICE(GeneralRecommender):
         rowsum = torch.zeros(n, dtype=values.dtype, device=values.device).scatter_add_(
             0, row, values
         )
-        d_inv_sqrt = torch.pow(rowsum, -0.5)
-        d_inv_sqrt = torch.where(
-            torch.isinf(d_inv_sqrt), torch.zeros_like(d_inv_sqrt), d_inv_sqrt
-        )
-        return torch.sparse_coo_tensor(
-            indices, d_inv_sqrt[row] * values * d_inv_sqrt[col], (n, n)
-        ).coalesce()
-
-    @staticmethod
-    def _item_spmm(adj, h):
-        """adj @ h for the coalesced item graph.
-
-        When the edge weights carry gradients (the learned graph is rebuilt on the first batch of
-        every epoch), torch.sparse.mm's backward w.r.t. the sparse matrix forms the DENSE n_items x
-        n_items product grad @ h^T before masking it (14.8 GiB on elec -> OOM). The edge-list form
-        below is the same sum, and autograd only forms per-edge products (O(nnz * d)).
-        """
-        if not adj.requires_grad:
-            return torch.sparse.mm(adj, h)
-        idx, val = adj.indices(), adj.values()
-        return torch.zeros_like(h).index_add_(0, idx[0], val.unsqueeze(1) * h[idx[1]])
+        nonpositive = rowsum <= 0
+        scale = rowsum.masked_fill(nonpositive, 1).rsqrt().masked_fill(nonpositive, 0)
+        return indices, scale[row] * values * scale[col]
 
     def forward(self, adj, build_item_graph=False):
-        if self.v_feat is not None:
-            image_feats = self.image_trs(self.image_embedding.weight)
-        if self.t_feat is not None:
-            text_feats = self.text_trs(self.text_embedding.weight)
         if build_item_graph:
             weight = self.softmax(self.modal_weight)
-
-            if self.v_feat is not None and self.t_feat is not None:
-                # Upstream LATTICE fuses the RAW top-k similarities (weight[0]*S_v + weight[1]*S_t) and
-                # normalises the fused graph ONCE. (The sparse port previously fused the already
-                # normalised per-modality graphs and normalised again, which changed edge weights and
-                # the gradients reaching image_trs/text_trs/modal_weight.)
-                idx_v, val_v = self._knn_edges(image_feats)
-                idx_t, val_t = self._knn_edges(text_feats)
-                comb_idx = torch.cat([idx_v, idx_t], dim=1)
-                comb_val = torch.cat([weight[0] * val_v, weight[1] * val_t], dim=0)
-                learned_adj = self._sym_normalize(comb_idx, comb_val)
-
-                original_adj = (
-                    weight[0] * self.image_original_adj
-                    + weight[1] * self.text_original_adj
-                ).coalesce()
-            elif self.v_feat is not None:
-                learned_adj = self._sym_normalize(*self._knn_edges(image_feats))
-                original_adj = self.image_original_adj
-            elif self.t_feat is not None:
-                learned_adj = self._sym_normalize(*self._knn_edges(text_feats))
-                original_adj = self.text_original_adj
-            else:
-                learned_adj = None
-                original_adj = None
-
-            if learned_adj is not None:
-                self.item_adj = (
-                    (1 - self.lambda_coeff) * learned_adj
-                    + self.lambda_coeff * original_adj
-                ).coalesce()
+            modalities = []
+            if self.v_feat is not None:
+                modalities.append((self.image_trs(self.image_embedding.weight), self.image_original_adj, weight[0]))
+            if self.t_feat is not None:
+                modalities.append((self.text_trs(self.text_embedding.weight), self.text_original_adj, weight[1]))
+            if modalities:
+                learned_idx, learned_values, base_idx, base_values = [], [], [], []
+                for features, (idx0, val0), coeff in modalities:
+                    coeff = coeff if len(modalities) > 1 else 1.0
+                    idx, val = self._knn_edges(features)
+                    learned_idx.append(idx)
+                    learned_values.append(val * coeff)
+                    base_idx.append(idx0)
+                    base_values.append(val0 * coeff)
+                # Normalize the combined RAW similarities once. The edge-list
+                # sum handles duplicates without creating a square gradient.
+                idx, val = self._sym_normalize(torch.cat(learned_idx, 1), torch.cat(learned_values))
+                self.item_adj = (torch.cat([idx, *base_idx], 1),
+                                 torch.cat([(1 - self.lambda_coeff) * val,
+                                            *(self.lambda_coeff * v for v in base_values)]))
             else:
                 self.item_adj = None
-        else:
-            if self.item_adj is not None:
-                self.item_adj = self.item_adj.detach()
+        elif self.item_adj is not None:
+            idx, val = self.item_adj
+            self.item_adj = idx, val.detach()
 
         h = self.item_id_embedding.weight
         if self.item_adj is not None:
             for i in range(self.n_layers):
-                h = self._item_spmm(self.item_adj, h)
+                h = edge_mm(*self.item_adj, h, self.n_items)
 
         if self.cf_model == "ngcf":
             ego_embeddings = torch.cat(
@@ -356,9 +312,8 @@ class LATTICE(GeneralRecommender):
         user = interaction[0]
 
         build_graph = self.item_adj is None or self.build_item_graph
-        restore_user_e, restore_item_e = self.forward(
-            self.norm_adj, build_item_graph=build_graph
-        )
+        restore_user_e, restore_item_e = self.eval_embedding(
+            lambda: self.forward(self.norm_adj, build_item_graph=build_graph))
         self.build_item_graph = False
         u_embeddings = restore_user_e[user]
 

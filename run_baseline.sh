@@ -27,8 +27,6 @@ if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
     echo "run_baseline.sh needs bash >= 4 (found ${BASH_VERSION}); on macOS install a newer bash and put it first on PATH." >&2
     exit 1
 fi
-export PYTORCH_ENABLE_MPS_FALLBACK=1
-export PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0
 
 # Auto-detect Python binary
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,7 +58,7 @@ EPOCHS=1000
 STOPPING_STEP=15
 BATCH_SIZE=2048
 LR=0.001
-EXTRA_ARGS=""
+EXTRA_ARGS=()
 DASHBOARD=1
 DASHBOARD_PORT=8765
 
@@ -256,11 +254,11 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --force_retrain)
-            EXTRA_ARGS="$EXTRA_ARGS --force_retrain"
+            EXTRA_ARGS+=(--force_retrain)
             shift
             ;;
         --no_save_latest|--no-save-latest)
-            EXTRA_ARGS="$EXTRA_ARGS --no_save_latest"
+            EXTRA_ARGS+=(--no_save_latest)
             shift
             ;;
         --save_latest|--save-latest)
@@ -304,6 +302,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --no-dashboard       Do not start the live web dashboard (default: http://127.0.0.1:8765, or the next free port; --dashboard-port N = first port tried)"
             echo "                       After the runs it stays up until q / Ctrl-C (--keep-dashboard: also without a terminal)"
             echo "  --force_retrain      Ignore existing checkpoints and restart from epoch 0"
+            echo "  --device DEVICE      auto (CUDA > MPS > CPU), cuda[:N], mps, or cpu"
             echo "  --no_save_latest     Do not write the mid-run <M>-<ds>-<tag>-latest.pth. By default it is written each"
             echo "                       epoch so an interrupted run resumes, and deleted when the cell finishes (only -best.pth stays)"
             echo ""
@@ -315,7 +314,7 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         *)
-            EXTRA_ARGS="$EXTRA_ARGS $1"
+            EXTRA_ARGS+=("$1")
             shift
             ;;
     esac
@@ -361,7 +360,7 @@ for d in $DATASETS; do
         echo ""
         echo ">>> Queueing: $m on $d with hyperparameters: $MODEL_ARGS"
         "$PYTHON" main.py -m "$m" -d "$d" -e "$EPOCHS" --stopping_step "$STOPPING_STEP" \
-        -b "$BATCH_SIZE" --lr "$LR" $MODEL_ARGS $EXTRA_ARGS || FAILED_RUNS="$FAILED_RUNS $m/$d"
+        -b "$BATCH_SIZE" --lr "$LR" $MODEL_ARGS "${EXTRA_ARGS[@]}" || FAILED_RUNS="$FAILED_RUNS $m/$d"
     done
 done
 

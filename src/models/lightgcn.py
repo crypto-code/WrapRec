@@ -148,7 +148,7 @@ class LightGCN(GeneralRecommender):
 
     def full_sort_predict(self, interaction):
         user = interaction[0]
-        restore_user_e, restore_item_e = self.forward()
+        restore_user_e, restore_item_e = self.eval_embedding(self.forward)
         u_embeddings = restore_user_e[user, :]
 
         # dot with all item embedding to accelerate

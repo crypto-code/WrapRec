@@ -16,10 +16,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from common.abstract_recommender import GeneralRecommender
+from utils.graph_ops import knn_coo
 # from sparsesvd import sparsesvd
 
 
 class PGL(GeneralRecommender):
+    feature_graph_attributes = ('mm_adj',)
+
     def __init__(self, config, dataset):
         super(PGL, self).__init__(config, dataset)
         self.mode = config['mode'][0] if isinstance(config['mode'], list) else config['mode']
@@ -66,13 +69,13 @@ class PGL(GeneralRecommender):
         mm_adj_file = os.path.join(self.cache_dir(self._dataset_path), 'mm_adj_freedomdsp_{}_{}{}.pt'.format(
             self.knn_k, int(10 * self.mm_image_weight), self.feature_cache_suffix()))
         if use_cache and os.path.exists(mm_adj_file):
-            self.mm_adj = self.sparse_adj_to_device(torch.load(mm_adj_file))
+            self.mm_adj = self.sparse_adj_to_device(torch.load(mm_adj_file, map_location='cpu', weights_only=True))
         else:
             if self.v_feat is not None:
-                indices, image_adj = self.get_knn_adj_mat(self.image_embedding.weight.detach())
+                image_adj = knn_coo(self.image_embedding.weight, self.knn_k, binary=True, epsilon=1e-7)
                 self.mm_adj = image_adj
             if self.t_feat is not None:
-                indices, text_adj = self.get_knn_adj_mat(self.text_embedding.weight.detach())
+                text_adj = knn_coo(self.text_embedding.weight, self.knn_k, binary=True, epsilon=1e-7)
                 self.mm_adj = text_adj
             if self.v_feat is not None and self.t_feat is not None:
                 self.mm_adj = self.mm_image_weight * image_adj + (1.0 - self.mm_image_weight) * text_adj
@@ -89,29 +92,6 @@ class PGL(GeneralRecommender):
         values = torch.from_numpy(sparse_mx.data)
         shape = torch.Size(list(sparse_mx.shape))
         return torch.sparse_coo_tensor(indices, values, shape)
-
-    def get_knn_adj_mat(self, mm_embeddings):
-        context_norm = mm_embeddings.div(torch.norm(mm_embeddings, p=2, dim=-1, keepdim=True))
-        sim = torch.mm(context_norm, context_norm.transpose(1, 0))
-        _, knn_ind = torch.topk(sim, self.knn_k, dim=-1)
-        adj_size = sim.size()
-        del sim
-        # construct sparse adj
-        indices0 = torch.arange(knn_ind.shape[0]).to(self.device)
-        indices0 = torch.unsqueeze(indices0, 1)
-        indices0 = indices0.expand(-1, self.knn_k)
-        indices = torch.stack((torch.flatten(indices0), torch.flatten(knn_ind)), 0)
-        # norm
-        return indices, self.compute_normalized_laplacian(indices, adj_size)
-
-    def compute_normalized_laplacian(self, indices, adj_size):
-        adj = torch.sparse_coo_tensor(indices, torch.ones_like(indices[0], dtype=torch.float32), adj_size)
-        row_sum = 1e-7 + torch.sparse.sum(adj, -1).to_dense()
-        r_inv_sqrt = torch.pow(row_sum, -0.5)
-        rows_inv_sqrt = r_inv_sqrt[indices[0]]
-        cols_inv_sqrt = r_inv_sqrt[indices[1]]
-        values = rows_inv_sqrt * cols_inv_sqrt
-        return torch.sparse_coo_tensor(indices, values, adj_size)
 
     def get_norm_adj_mat(self):
         # build adj matrix directly via COO (100% compatible with modern SciPy, no DOK update)
@@ -133,17 +113,17 @@ class PGL(GeneralRecommender):
         data = torch.FloatTensor(L.data)
         if self.mode == 'global':
             self.sub_graph = self.global_subgraph_extraction(L)
-            self.sub_graph = self.sparse_mx_to_torch_sparse_tensor(self.sub_graph).to(self.device)
+            self.sub_graph = self.sparse_adj_to_device(self.sparse_mx_to_torch_sparse_tensor(self.sub_graph))
 
         return self.sparse_adj_to_device(torch.sparse_coo_tensor(i, data, torch.Size((n_nodes, n_nodes))))
 
     def global_subgraph_extraction(self, adj):
         norm_adj = adj.tocsc()
-        u, s, vt = sp.linalg.svds(norm_adj, k=self.embedding_dim)
-        ut = u.T
+        k = min(self.embedding_dim, norm_adj.shape[0] - 1)
+        u, s, vt = sp.linalg.svds(norm_adj, k=k)
 
         # Get the top and bottom 25% of singular values
-        num_top_bottom = int(0.25 * self.embedding_dim)
+        num_top_bottom = max(1, k // 4)
         top_singular_values = s[:num_top_bottom]
         bottom_singular_values = s[-num_top_bottom:]
 
@@ -151,10 +131,15 @@ class PGL(GeneralRecommender):
         product_singular_values = top_singular_values * bottom_singular_values
 
         # Construct the sparse matrix from the product of singular values
-        product_matrix = np.diag(product_singular_values)
-        product_sparse_matrix = ut.T[:, :num_top_bottom] @ product_matrix @ vt[:num_top_bottom, :]
-        product_sparse_matrix = sp.csr_matrix(product_sparse_matrix * (abs(product_sparse_matrix) >= 1e-3))
-        return product_sparse_matrix
+        left = u[:, :num_top_bottom] * product_singular_values
+        right = vt[:num_top_bottom, :]
+        block = max(1, min(2048, 4_194_304 // norm_adj.shape[1]))
+        parts = []
+        for start in range(0, len(left), block):
+            values = left[start:start + block] @ right
+            values[np.abs(values) < 1e-3] = 0
+            parts.append(sp.csr_matrix(values))
+        return sp.vstack(parts, format='csr')
 
     def alignment(self, x, y):
         user, item = self.interaction_matrix.nonzero()
@@ -261,7 +246,7 @@ class PGL(GeneralRecommender):
     def full_sort_predict(self, interaction):
         user = interaction[0]
 
-        restore_user_e, restore_item_e = self.forward(self.norm_adj)
+        restore_user_e, restore_item_e = self.eval_embedding(lambda: self.forward(self.norm_adj))
         u_embeddings = restore_user_e[user]
 
         # dot with all item embedding to accelerate

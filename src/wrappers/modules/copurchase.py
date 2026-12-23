@@ -20,6 +20,7 @@ import numpy as np
 import scipy.sparse as sp
 import torch
 import torch.nn as nn
+from utils.graph_ops import sparse_mm
 
 
 def user_folds(n_users, n_folds, seed=0):
@@ -120,7 +121,8 @@ class CooccurrenceGraphs(nn.Module):
 
     def _matrix(self, g):
         if g not in self._sparse:
-            nbr, val = self.nbr[g], self.val[g]
+            # Only the sparse representation is on CPU; propagation is native MPS edge sums.
+            nbr, val = self.nbr[g].cpu(), self.val[g].cpu()
             mask = val > 0
             rows = torch.arange(self.n_items, device=val.device)[:, None].expand_as(nbr)[mask]
             cols = nbr[mask].long()
@@ -132,4 +134,4 @@ class CooccurrenceGraphs(nn.Module):
 
     def propagate(self, g, x):
         """Mean of the neighbours' rows of ``x`` ([n_items, d]) under graph ``g``."""
-        return torch.sparse.mm(self._matrix(g), x)
+        return sparse_mm(self._matrix(g), x)

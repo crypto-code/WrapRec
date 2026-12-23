@@ -5,6 +5,7 @@ import os
 import numpy as np
 import torch
 import torch.nn as nn
+from utils.graph_ops import sparse_mm
 
 
 class AbstractRecommender(nn.Module):
@@ -88,8 +89,12 @@ class GeneralRecommender(AbstractRecommender):
     """This is a abstract general recommender. All the general model should implement this class.
     The base general recommender class provide the basic dataset and parameters information.
     """
+    feature_graph_attributes = ()
+
     def __init__(self, config, dataloader):
         super(GeneralRecommender, self).__init__()
+        self._eval_embedding_cache = None
+        self.register_load_state_dict_post_hook(lambda module, _: module.clear_eval_embedding())
 
         # load dataset info
         self.USER_ID = config['USER_ID_FIELD']
@@ -145,18 +150,30 @@ class GeneralRecommender(AbstractRecommender):
         return f'_{self.feature_cache_tag}' if self.feature_cache_tag else ''
 
     def sparse_adj_to_device(self, sparse_adj):
-        """Safely moves sparse adjacency matrix to device, keeping on CPU for MPS due to lack of SparseMPS support."""
-        if str(self.device) == 'mps' or (isinstance(self.device, torch.device) and self.device.type == 'mps'):
+        """Keep the sparse representation on CPU; MPS propagation uses dense edge lists."""
+        if torch.device(self.device).type == 'mps':
             return sparse_adj.cpu()
         return sparse_adj.to(self.device)
 
     def sparse_mm(self, sparse_adj, dense_mat):
-        """Executes sparse matrix multiplication safely across CUDA, MPS, and CPU."""
-        if dense_mat.device.type == 'mps' and sparse_adj.device.type == 'cpu':
-            return torch.sparse.mm(sparse_adj, dense_mat.cpu()).to(dense_mat.device)
-        elif sparse_adj.device != dense_mat.device:
-            return torch.sparse.mm(sparse_adj.to(dense_mat.device), dense_mat)
-        return torch.sparse.mm(sparse_adj, dense_mat)
+        """Use onboard edge-list propagation on MPS and sparse matmul elsewhere."""
+        return sparse_mm(sparse_adj, dense_mat)
+
+    def clear_eval_embedding(self):
+        self._eval_embedding_cache = None
+
+    def train(self, mode=True):
+        if mode or mode != self.training:
+            self.clear_eval_embedding()
+        return super().train(mode)
+
+    def eval_embedding(self, build):
+        """Reuse an eval representation across user batches, never across training or loads."""
+        if self.training or torch.is_grad_enabled():
+            return build()
+        if self._eval_embedding_cache is None:
+            self._eval_embedding_cache = build()
+        return self._eval_embedding_cache
 
     # ------------------------------------------------------------------ wrapper hooks
     # Defaults are generic; a backbone only overrides them when it keeps a *derived* copy of the features
@@ -177,17 +194,23 @@ class GeneralRecommender(AbstractRecommender):
         """Make the backbone read ``feats`` ({'v': Tensor|None, 't': Tensor|None}) instead of its stored features.
 
         Tensors may carry gradients; they are consumed as-is in the next forward pass."""
+        changed = False
         for key, attr, emb in (('v', 'v_feat', 'image_embedding'), ('t', 't_feat', 'text_embedding')):
             new = feats.get(key)
             if new is None:
                 continue
-            setattr(self, attr, new)
             current = getattr(self, emb, None)
+            if new is getattr(self, attr) and (current is None or isinstance(current, LiveEmbedding)):
+                continue
+            changed = True
+            setattr(self, attr, new)
             if isinstance(current, LiveEmbedding):
                 current.weight = new
             elif isinstance(current, nn.Embedding):
                 setattr(self, emb, LiveEmbedding(new))
-        self._apply_modal_features()
+        if changed:
+            self.clear_eval_embedding()
+            self._apply_modal_features()
 
     def _apply_modal_features(self):
         """Refresh derived holders of the features (e.g. a pre-built feature table). Default: nothing to refresh."""

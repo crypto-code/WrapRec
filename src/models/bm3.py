@@ -141,10 +141,12 @@ class BM3(GeneralRecommender):
         return (loss_ui + loss_iu).mean() + self.reg_weight * self.reg_loss(u_online_ori, i_online_ori) + \
                self.cl_weight * (loss_t + loss_v + loss_tv + loss_vt).mean()
 
+    def _score_embeddings(self):
+        u_online, i_online = self.forward()
+        return self.predictor(u_online), self.predictor(i_online)
+
     def full_sort_predict(self, interaction):
         user = interaction[0]
-        u_online, i_online = self.forward()
-        u_online, i_online = self.predictor(u_online), self.predictor(i_online)
+        u_online, i_online = self.eval_embedding(self._score_embeddings)
         score_mat_ui = torch.matmul(u_online[user], i_online.transpose(0, 1))
         return score_mat_ui
-

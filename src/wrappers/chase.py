@@ -67,7 +67,7 @@ from torch.nn.utils import parametrize
 
 from . import register_wrapper
 from .base import GeneralRecommenderWrapper
-from .modules.common import TrainSet, rowz
+from .modules.common import TrainSet, contains_sorted, rowz, validation_pairs, validation_recall
 from .modules.content import ContentCode
 from .modules.gate_ssm import BehaviorCluster, ContentGateSSM
 from .modules.history import train_histories, valid_positives
@@ -94,6 +94,8 @@ class ChaseWrapper(GeneralRecommenderWrapper):
     def supports(cls, backbone, config):
         if not any(v is not None for v in backbone.modal_features.values()):
             return False, f'{cls.tag} needs at least one modality feature tensor'
+        if config['use_neg_sampling'] and config['use_full_sampling']:
+            return False, f'{cls.tag} needs user and positive item IDs in each training batch'
         return True, ''
 
     # ------------------------------------------------------------------ construction
@@ -170,7 +172,7 @@ class ChaseWrapper(GeneralRecommenderWrapper):
                 self.user_proj.append(lin)
         self.to(self.device)
         for i, (owner, attr) in enumerate(self._tables):
-            parametrize.register_parametrization(owner, attr, UserDelta(self, i, self.n_users))
+            parametrize.register_parametrization(owner, attr, UserDelta(self, i, self.n_users), unsafe=True)
         self._reset()
 
     # ------------------------------------------------------------------ per-step caches
@@ -219,7 +221,7 @@ class ChaseWrapper(GeneralRecommenderWrapper):
         """[U, L] keep mask: leave-one-out for the batch (user, positive) pairs + random history dropout."""
         N, dev = self.n_items, self.hseq.device
         key = torch.arange(self.n_users, device=dev)[:, None] * N + self.hseq.clamp(min=0)
-        hit = torch.isin(key, users * N + pos)
+        hit = contains_sorted((users * N + pos).sort().values, key)
         return (torch.rand(self.hseq.shape, device=dev) > self.hist_drop) & ~hit
 
     def _state(self):
@@ -332,18 +334,14 @@ class ChaseWrapper(GeneralRecommenderWrapper):
     @torch.no_grad()
     def full_sort_predict(self, interaction):
         users = interaction[0].long()
-        _, h = self.lat()
-        if self.user_mode == 'repl':
-            self._eval_state(h)
-        s_b = self.backbone.full_sort_predict(interaction)
         c = float(self.c_val)
+        if self.user_mode == 'repl' and self._st is None:
+            self._eval_state(self.lat()[1])
+        s_b = self.backbone.full_sort_predict(interaction)
         if c == 0.0:
-            self._reset()
             return s_b
-        g, has = self._user_scores(users, h)
-        out = self._blend(s_b, g, has, c)
-        self._reset()
-        return out
+        g, has = self._user_scores(users, self.lat()[1])
+        return self._blend(s_b, g, has, c)
 
     # ------------------------------------------------------------------ choosing c (validation only)
     @torch.no_grad()
@@ -365,18 +363,16 @@ class ChaseWrapper(GeneralRecommenderWrapper):
         if self.user_mode == 'repl':
             self._eval_state(h)
         rec = torch.zeros(len(C_GRID), device=dev)
-        for a in range(0, len(users_np), 1024):
-            un = users_np[a:a + 1024]
+        block = min(1024, max(1, 4_194_304 // self.n_items))
+        for a in range(0, len(users_np), block):
+            un = users_np[a:a + block]
             u = torch.as_tensor(un, device=dev)
             s_b = self.backbone.full_sort_predict([u]).float()
             g, has = self._user_scores(u, h)
             zb, zg = rowz(s_b, floor=1e-6), rowz(g, floor=1e-6) * has.float()[:, None]
-            seen = torch.from_numpy(self._train_csr[un].toarray() > 0).to(dev)
-            pos = torch.from_numpy(vcsr[un].toarray() > 0).to(dev)
-            n_pos = pos.sum(1).clamp(min=1).float()
+            pairs = validation_pairs(self._train_csr, vcsr, un, dev)
             for i, cv in enumerate(C_GRID):
-                top = (zb + cv * zg).masked_fill(seen, float('-inf')).topk(20, 1).indices
-                rec[i] += (pos.gather(1, top).sum(1).float() / n_pos).sum()
+                rec[i] += validation_recall(zb + cv * zg, pairs)
         rec = (rec / max(len(users_np), 1)).tolist()
         prev = min(range(len(C_GRID)), key=lambda i: abs(C_GRID[i] - float(self.c_val)))
         best = int(np.argmax(rec))

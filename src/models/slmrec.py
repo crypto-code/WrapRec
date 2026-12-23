@@ -310,11 +310,12 @@ class SLMRec(GeneralRecommender):
 
     def full_sort_predict(self, interaction, candidate_items=None):
         users = interaction[0]
-        users_emb = self.all_users[users]
+        all_users, all_items = (self.all_users, self.all_items) if self.training else self.eval_embedding(self.compute)
+        users_emb = all_users[users]
         if candidate_items is None:
-            items_emb = self.all_items
+            items_emb = all_items
         else:
-            items_emb = self.all_items[torch.tensor(candidate_items).long().to(self.device)]
+            items_emb = all_items[torch.as_tensor(candidate_items, dtype=torch.long, device=self.device)]
         scores = torch.matmul(users_emb, items_emb.t())
         return self.f(scores)
 
@@ -481,4 +482,3 @@ class SLMRec(GeneralRecommender):
             print('use the mean adjacency matrix')
 
         return adj_matrix
-

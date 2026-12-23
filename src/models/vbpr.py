@@ -67,7 +67,7 @@ class VBPR(GeneralRecommender):
         Returns:
             torch.FloatTensor: The embedding tensor of a batch of item, shape: [batch_size, embedding_size]
         """
-        return self.item_embedding[item, :]
+        return torch.cat((self.i_embedding[item], self.item_linear(self.item_raw_features[item])), dim=-1)
 
     def forward(self, dropout=0.0):
         item_embeddings = self.item_linear(self.item_raw_features)
@@ -89,11 +89,9 @@ class VBPR(GeneralRecommender):
         pos_item = interaction[1]
         neg_item = interaction[2]
 
-        user_embeddings, item_embeddings = self.forward()
-        user_e = user_embeddings[user, :]
-        pos_e = item_embeddings[pos_item, :]
-        #neg_e = self.get_item_embedding(neg_item)
-        neg_e = item_embeddings[neg_item, :]
+        user_e = self.u_embedding[user]
+        sampled = self.get_item_embedding(torch.cat((pos_item, neg_item)))
+        pos_e, neg_e = sampled.chunk(2, dim=0)
         pos_item_score, neg_item_score = torch.mul(user_e, pos_e).sum(dim=1), torch.mul(user_e, neg_e).sum(dim=1)
         mf_loss = self.loss(pos_item_score, neg_item_score)
         reg_loss = self.reg_loss(user_e, pos_e, neg_e)
@@ -102,7 +100,7 @@ class VBPR(GeneralRecommender):
 
     def full_sort_predict(self, interaction):
         user = interaction[0]
-        user_embeddings, item_embeddings = self.forward()
+        user_embeddings, item_embeddings = self.eval_embedding(self.forward)
         user_e = user_embeddings[user, :]
         all_item_e = item_embeddings
         score = torch.matmul(user_e, all_item_e.transpose(0, 1))

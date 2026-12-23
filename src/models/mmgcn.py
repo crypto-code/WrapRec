@@ -85,7 +85,7 @@ class MMGCN(GeneralRecommender):
 
         representation /= max(1, self.num_modal)
 
-        self.result = representation.detach()
+        self.result = representation
         return representation
 
     def calculate_loss(self, interaction):
@@ -109,8 +109,9 @@ class MMGCN(GeneralRecommender):
         return loss + reg_loss
 
     def full_sort_predict(self, interaction):
-        user_tensor = self.result[:self.n_users]
-        item_tensor = self.result[self.n_users:]
+        result = self.result if self.training else self.eval_embedding(self.forward)
+        user_tensor = result[:self.n_users]
+        item_tensor = result[self.n_users:]
 
         temp_user_tensor = user_tensor[interaction[0], :]
         score_matrix = torch.matmul(temp_user_tensor, item_tensor.t())

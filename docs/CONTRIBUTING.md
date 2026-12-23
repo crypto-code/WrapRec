@@ -14,11 +14,27 @@ Add one Python module to [`src/wrappers/`](../src/wrappers/) and register its cl
 
 Before choosing a backbone, check which [training batch](DATA_PIPELINE.md#training-batches) it emits. Use `supports` to declare prerequisites such as a modality, sampled negatives, or a usable feature/score path. Keep objects derived from the train split reproducible from the same IDs and files.
 
+## Prepare the demo inputs
+
+From the checkout root, [install the dependencies](README.md#install) and activate `.venv`. Generate the registered `wrapper_demo` dataset once; this command refuses to overwrite an existing demo folder:
+
+```bash
+python scripts/make_demo_data.py
+```
+
+| File created under `data/wrapper_demo/` | Contents |
+| --- | --- |
+| `wrapper_demo.inter` | 16 users, 64 items, five train interactions plus one validation and one test interaction per user. The loader uses `userID`, `itemID`, and `x_label`; timestamps are also included. |
+| `text_feat.npy` | `float32 [64, 8]`; row `j` describes item `j`. This is the tutorial head's input. |
+| `image_feat.npy` | `float32 [64, 12]`; VBPR can use both feature tables. |
+
+The example uses VBPR, which supplies user/positive/negative triplets and a scoring method for the full catalog. The demo is generated locally and needs no dataset download.
+
 ## Implement a text score bias
 
 This example learns an item-level prior from text features. A shared linear head ranks the batch's positive text features above its sampled negatives. The backbone keeps its own loss; the prediction adds the head's score to each item column. The head starts at zero, so it initially leaves the backbone's scores unchanged.
 
-Save this as `src/wrappers/text_bias.py`:
+From the checkout root, create `src/wrappers/text_bias.py` and paste the entire block into that file:
 
 ```python
 from torch import nn
@@ -65,19 +81,27 @@ class TextBias(GeneralRecommenderWrapper):
         return scores + self.scale * self(self.text)  # [B, N] + [N]
 ```
 
-`text` is a fixed `[N, D_text]` buffer, reconstructed from the backbone's text table on reload. `head` is a trainable child module, so the trainer's optimizer and the checkpoint both include it. `hp("text_bias_scale", 0.1)` reads `wrapper_text_bias_scale`; the default lives in the class. Module discovery needs only the decorator and the file under `src/wrappers/`.
+| Example method | Input | Return value or effect |
+| --- | --- | --- |
+| `supports` | The fresh VBPR backbone and resolved config | `(True, "")` for text features with triplet sampling; otherwise `(False, reason)` and the cell is skipped. |
+| `__init__` | `config`, the training `dataloader`, and `backbone` | Returns `None`. Registers the normalized text buffer `[64, 8]` and a trainable linear head with weight `[1, 8]`. |
+| `forward` | Text rows `float32 [K, 8]`, same device as the head | `float32 [K]`, one bias per row. `K` is the number of selected items or the full catalog. |
+| `calculate_loss` | `torch.long [3, B]`: users, positives, negatives | `(base_loss, bias_loss)` with one element in each term. The private head is trained by `softplus(bias(neg) - bias(pos))`, averaged over the batch. |
+| `full_sort_predict` | `[users, train_mask]`, described in the [evaluation contract](WRAPPERS.md#required-methods-and-return-values) | A new `[B, 64]` tensor: VBPR's scores plus `scale * bias`, broadcast across users. The trainer applies the mask after the call. |
+
+`text` is reconstructed from the matching text file on reload. `head` is a trainable child module and its weight is checkpointed. `hp("text_bias_scale", 0.1)` reads `wrapper_text_bias_scale`; the default lives in the class. Module discovery uses the decorator in `src/wrappers/text_bias.py`.
 
 ## Run the wrapper
 
-From the checkout root after [installing](README.md#install) and [preparing `baby`](DATA_PIPELINE.md#prepare-a-dataset) with its text features:
+From the checkout root, confirm that `text_bias` appears in the launcher's `Wrappers:` line, then train one epoch on the demo:
 
 ```bash
 ./run_improved.sh --help
-./run_improved.sh --wrapper text_bias -m VBPR -d baby -e 1 --no-dashboard \
-  --cfg use_gpu=false eval_batch_size=256 wrapper_text_bias_scale=0.1
+./run_improved.sh --wrapper text_bias -m VBPR -d wrapper_demo -e 1 -b 16 --no-dashboard \
+  --device auto --cfg eval_batch_size=4 wrapper_text_bias_scale=0.1
 ```
 
-The help output lists `text_bias`. The run uses VBPR's triplet batches and writes `saved/text_bias/VBPR-baby-text_bias-best.pth` and `reports/text_bias_results.md`. A backbone without text or negative sampling is reported as `SKIPPED`. For a full trial after this one-epoch check, use `--force_retrain` to replace the smoke run, and [match the baseline settings](BASELINES.md#compare-the-same-cell).
+The run writes `saved/text_bias/VBPR-wrapper_demo-text_bias-best.pth` and `reports/text_bias_results.md`. `--device auto` selects CUDA, MPS, or CPU in that order; use `--device mps` to require Metal or `--device cpu` to compare against CPU. If you rerun this cell after editing the wrapper, add `--force_retrain` to replace its saved result. For a research trial, select the real dataset in place of `wrapper_demo` and [match the baseline settings](BASELINES.md#compare-the-same-cell).
 
 ## Reload and score
 
@@ -89,17 +113,20 @@ import torch
 
 from scripts.eval_significance import load_checkpoint_model
 
-run = load_checkpoint_model("VBPR", "baby", "text_bias", "saved", "cpu")
+run = load_checkpoint_model("VBPR", "wrapper_demo", "text_bias", "saved", "auto")
 batch = next(iter(run.valid_data))
+users, train_mask = batch
 with torch.no_grad():
     scores = run.model.full_sort_predict(batch)
-assert scores.shape == (batch[0].numel(), run.model.n_items)
+assert users.shape == (4,) and users.dtype == train_mask.dtype == torch.long
+assert train_mask.shape == (2, 20)  # five train pairs for each of the four users
+assert scores.shape == (4, 64) and scores.device == users.device
 assert torch.isfinite(scores).all()
-print(tuple(scores.shape))
+print(f"scores={tuple(scores.shape)}, dtype={scores.dtype}, device={scores.device}")
 PY
 ```
 
-These are pre-mask scores. For a checkpoint comparison, use the [paired evaluator](RESULTS.md#paired-significance).
+Expect `scores=(4, 64), dtype=torch.float32, device=...`. These are pre-mask scores; column `j` is item `j`. For a checkpoint comparison, use the [paired evaluator](RESULTS.md#paired-significance).
 
 ## Check your own wrapper
 

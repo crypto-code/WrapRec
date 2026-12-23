@@ -13,7 +13,7 @@ data/baby/
   text_feat.npy
 ```
 
-Provide the `.inter` file for every run. Provide the feature files the selected backbone and wrapper need. For example, the BPR pipeline check uses only `baby.inter`; the [text wrapper tutorial](CONTRIBUTING.md#implement-a-text-score-bias) also needs `text_feat.npy`. Retain the original user and item mappings with your files. Some backbones generate graph caches under `data/<dataset>/cache/`.
+Provide the `.inter` file and the features that the selected backbone and wrapper need. The BPR pipeline check uses only `baby.inter`. To work without downloading data, the [text wrapper tutorial](CONTRIBUTING.md#prepare-the-demo-inputs) generates an interaction file and both item tables under `data/wrapper_demo/`. Retain the original user and item mappings with your files. Some backbones generate graph caches under `data/<dataset>/cache/`.
 
 ## Interactions and splits
 
@@ -52,8 +52,8 @@ Let `B` be the number of rows (or sampled users) in the batch. The trainer passe
 
 Both validation and test use `EvalDataLoader` with the train split as its `additional_dataset`. `full_sort_predict` receives `[users, train_mask]`:
 
-- `users` is `[B]` with one ID per score row.
-- `train_mask` is `[2, M]` for the `M` train pairs to mask in this batch. Row `0` contains **batch row offsets**, not global user IDs; row `1` contains item IDs.
+- `users` is `torch.long [B]` with one ID per score row.
+- `train_mask` is `torch.long [2, M]` for the `M` train pairs to mask in this batch. Row `0` contains **batch row offsets**, not global user IDs; row `1` contains item IDs. Both tensors are on the scoring device. For example, `[users=[12, 4], train_mask=[[0, 0, 1], [3, 9, 2]]]` means mask items `3` and `9` for user `12`, and item `2` for user `4`.
 
 Held-out positive items are stored in the evaluation loader, not passed to the model. Return `[B, N]` catalog scores and let the trainer [mask and rank them](RESULTS.md#evaluation-and-metrics). Test uses the same train-only mask, without adding the validation positives.
 

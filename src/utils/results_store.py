@@ -69,6 +69,25 @@ def find_ckpt(root, model, dataset, mode, kind='best'):
     return flat if os.path.exists(flat) else None
 
 
+def load_state_strict(model, state_dict):
+    """Load weights, tolerating only duplicated DRAGON/DualGNN preference aliases."""
+    missing, unexpected = model.load_state_dict(state_dict, strict=False)
+
+    def duplicate_alias(key):
+        for side in ('v', 't'):
+            suffix = f'{side}_preference'
+            if key == suffix or key.endswith('.' + suffix):
+                if key[:-len(suffix)] + f'{side}_gcn.preference' in state_dict:
+                    return True
+        return False
+
+    bad = list(missing) + [k for k in unexpected if not duplicate_alias(k)]
+    if bad:
+        raise RuntimeError(f'{type(model).__name__}: state_dict mismatch: '
+                           f'missing={list(missing)}, unexpected={list(unexpected)}')
+    return list(unexpected)
+
+
 def result_file(root, model, dataset, mode):
     """``<root>/<baseline|wrapper>/<Model>-<dataset>-<mode>-result.json``: the finished cell's record, next to its checkpoint."""
     return ckpt_file(root, model, dataset, mode, 'best')[:-len('best.pth')] + 'result.json'

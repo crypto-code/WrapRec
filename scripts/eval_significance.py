@@ -34,7 +34,8 @@ for _p in (os.path.join(CUR_DIR, "src"), CUR_DIR):
         sys.path.insert(0, _p)
 
 from utils.ui_monitor import html_table, report_header, delta_cell, H, C, COLORS, GROUP_BG  # noqa: E402
-from utils.results_store import ckpt_file, ckpt_subdir, find_ckpt  # noqa: E402
+from utils.results_store import ckpt_file, ckpt_subdir, find_ckpt, load_state_strict  # noqa: E402
+from utils.device import device_label, evaluation_batch_size, resolve_device
 
 ALL_DATASETS = ["baby", "clothing", "sports", "elec"]
 TOPKS = (10, 20, 50)
@@ -71,49 +72,6 @@ def per_user_metrics(topk_index, pos_items, pos_len):
     return out
 
 
-# Models whose full_sort_predict scores from a representation cached by forward() during training
-# (MMGCN/GRCN `result`, DualGNN/DRAGON/MVGAE `result_embed`, SLMRec `all_users`). It is not in the
-# state_dict, so after loading a checkpoint it holds the random init (or None) until one forward pass.
-CACHED_REPR_ATTRS = ("result", "result_embed", "all_users")
-# Non-persistent aliases that forward() registers as parameters (DRAGON/DualGNN store the GCN's
-# user-preference Parameter on the model too). They duplicate `<m>_gcn.preference` and are only
-# read by the regulariser, so a freshly built model legitimately lacks them.
-ALIAS_STATE_KEYS = frozenset({"v_preference", "t_preference"})
-
-
-def refresh_cached_representation(model, train_data, seed=None):
-    """One seeded forward pass (after pre_epoch_processing, e.g. DRAGON/DualGNN epoch_user_graph).
-    A wrapper falls back to its backbone's attributes, so its calculate_loss runs the backbone forward too.
-    """
-    if not any(hasattr(model, a) for a in CACHED_REPR_ATTRS):
-        return False
-    from utils.utils import init_seed
-
-    if seed is not None:
-        init_seed(seed)
-    model.eval()
-    with torch.no_grad():
-        model.pre_epoch_processing()
-        model.calculate_loss(
-            next(iter(train_data))
-        )  # forward() with the loaded parameters
-    model.eval()
-    return True
-
-
-def load_state_strict(model, state_dict):
-    """load_state_dict that tolerates only the known alias keys; anything else raises."""
-    missing, unexpected = model.load_state_dict(state_dict, strict=False)
-    alias = lambda k: k.rsplit(".", 1)[-1] in ALIAS_STATE_KEYS  # noqa: E731
-    bad = list(missing) + [k for k in unexpected if not alias(k)]
-    if bad:
-        raise RuntimeError(
-            f"{type(model).__name__}: state_dict mismatch: missing={list(missing)} "
-            f"unexpected={[k for k in unexpected if not alias(k)]}"
-        )
-    return [k for k in unexpected if alias(k)]
-
-
 class Loaded:
     """A reloaded checkpoint with its data pipeline (see load_checkpoint_model)."""
 
@@ -134,8 +92,7 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device):
     cfg = dict(ckpt.get("config", {}))
     for k in ("device", "monitor", "model", "dataset"):
         cfg.pop(k, None)
-    cfg["gpu_id"] = 0
-    cfg["use_gpu"] = str(device) != "cpu"
+    cfg["device"] = str(resolve_device(device))
     config = Config(model_name, dataset_name, cfg)
     for k in config["hyper_parameters"] or []:
         if isinstance(config[k], list):
@@ -145,7 +102,7 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device):
     dataset = RecDataset(config)
     train_ds, valid_ds, test_ds = dataset.split()
     bs = int(config["train_batch_size"] or 2048)
-    ebs = int(config["eval_batch_size"] or 4096)
+    ebs = evaluation_batch_size(config, dataset.get_item_num())
     train_data = TrainDataLoader(config, train_ds, batch_size=bs, shuffle=True)
     valid_data = EvalDataLoader(
         config, valid_ds, additional_dataset=train_ds, batch_size=ebs
@@ -159,7 +116,6 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device):
     L = Loaded()
     L.aliases_ignored = load_state_strict(model, ckpt["state_dict"])
     model.eval()
-    L.refreshed = refresh_cached_representation(model, train_data, seed=config["seed"])
     L.model, L.config, L.ckpt, L.path = model, config, ckpt, path
     L.dataset, L.train_ds = dataset, train_ds
     L.train_data, L.valid_data, L.test_data = train_data, valid_data, test_data
@@ -196,25 +152,15 @@ def per_user_path(ckpt_dir, model, dataset, tag):
     return os.path.join(PER_USER_DIR, f"{stem}.npz")
 
 
-def free_device_memory():
-    if torch.cuda.is_available():
+def free_device_memory(device):
+    if device.type == 'cuda':
         torch.cuda.empty_cache()
-    elif (
-        getattr(torch.backends, "mps", None) is not None
-        and torch.backends.mps.is_available()
-    ):
+    elif device.type == 'mps':
         torch.mps.empty_cache()
 
 
 def default_device():
-    if torch.cuda.is_available():
-        return "cuda"
-    if (
-        getattr(torch.backends, "mps", None) is not None
-        and torch.backends.mps.is_available()
-    ):
-        return "mps"
-    return "cpu"
+    return str(resolve_device())
 
 
 def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False):
@@ -224,12 +170,15 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False):
     src = ckpt_path(ckpt_dir, model_name, dataset_name, tag)
     if not os.path.exists(src):
         raise FileNotFoundError(src)
-    if (
-        not force
-        and os.path.exists(out_path)
-        and os.path.getmtime(out_path) >= os.path.getmtime(src)
-    ):
-        return out_path
+    device = resolve_device(device)
+    stamp = [os.path.abspath(src), os.stat(src).st_mtime_ns, str(device)]
+    if not force and os.path.exists(out_path):
+        try:
+            with np.load(out_path, allow_pickle=False) as saved:
+                if json.loads(saved['meta'].item()).get('stamp') == stamp:
+                    return out_path
+        except (ValueError, KeyError, OSError):
+            pass
 
     L = load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device)
     model = L.model
@@ -259,6 +208,7 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False):
                 "tag": tag,
                 "source": "eval_significance",
                 "ckpt": L.path,
+                "stamp": stamp,
                 "best_epoch": L.ckpt.get("best_epoch"),
                 "check": check,
             }
@@ -276,8 +226,8 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False):
         print(
             f"  [WARN] {stem}: re-evaluated metrics differ from the logged ones: {bad}"
         )
-    del model, L
-    free_device_memory()
+    del model, L, scores, masked, batch, data
+    free_device_memory(device)
     return out_path
 
 
@@ -389,7 +339,8 @@ def save_store(wrapper, store, base="raw"):
 
 
 def _stamp(ckpt_dir, model, ds, tags):
-    return [os.path.getmtime(ckpt_path(ckpt_dir, model, ds, t)) for t in tags]
+    paths = [ckpt_path(ckpt_dir, model, ds, t) for t in tags]
+    return [[os.path.abspath(path), os.stat(path).st_mtime_ns] for path in paths]
 
 
 def test_cell(model, ds, wrapper, ckpt_dir, device, split="test", base="raw", n_boot=10000, force=False):
@@ -399,7 +350,8 @@ def test_cell(model, ds, wrapper, ckpt_dir, device, split="test", base="raw", n_
     ub, mb, _ = read_arm(paths[1], split)
     if not np.array_equal(ua, ub):
         raise RuntimeError(f"{model}/{ds}: the two arms evaluate different users")
-    out = {"model": model, "dataset": ds, "split": split, "stamp": _stamp(ckpt_dir, model, ds, (base, wrapper))}
+    out = {"model": model, "dataset": ds, "split": split, "device": str(device),
+           "stamp": _stamp(ckpt_dir, model, ds, (base, wrapper))}
     for m in METRICS:
         out[m] = pair_tests(ma[m], mb[m], ma["hit@20"], mb["hit@20"], n_boot=n_boot)
     return out
@@ -418,7 +370,7 @@ def finalize(store):
 def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=False, on_cell=None, base="raw"):
     """Test every (model, dataset) in `cells` that has both checkpoints; cells whose checkpoints did not change
     since the last run come from reports/<wrapper>_significance.json. Returns all stored cells (Holm refreshed)."""
-    device = device or default_device()
+    device = resolve_device(device)
     import fcntl  # one writer at a time: detached per-cell runs from the dashboard may overlap
 
     os.makedirs(os.path.dirname(store_path(wrapper, "json", base)), exist_ok=True)
@@ -430,7 +382,8 @@ def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=Fa
         if not all(os.path.exists(ckpt_path(ckpt_dir, model, ds, t)) for t in (base, wrapper)):
             continue
         old = store.get(key)
-        if not force and old and old.get("split") == split and old["stamp"] == _stamp(ckpt_dir, model, ds, (base, wrapper)):
+        if (not force and old and old.get("split") == split and old.get("device") == str(device)
+                and old.get("stamp") == _stamp(ckpt_dir, model, ds, (base, wrapper))):
             continue
         try:
             store[key] = test_cell(model, ds, wrapper, ckpt_dir, device, split=split, base=base, force=force)
@@ -505,12 +458,17 @@ def main(argv=None):
     ap.add_argument("-m", "--models", nargs="+", default=["all"])
     ap.add_argument("-d", "--datasets", nargs="+", default=["all"])
     ap.add_argument("--checkpoint_dir", default=os.path.join(CUR_DIR, "saved"))
+    ap.add_argument("--device", default="auto", help="auto (CUDA > MPS > CPU), cuda[:N], mps, or cpu")
     ap.add_argument("--split", default="test", choices=["valid", "test"])
     ap.add_argument("--force", action="store_true", help="re-score the checkpoints and redo every test")
     ap.add_argument("--vs", default="raw", metavar="TAG",
                     help="compare against another wrapper's checkpoints instead of the baseline, e.g. "
                          "`-w muse --vs chase` tests MUSE against CHASE (default: raw = the baseline)")
     args = ap.parse_args(argv)
+    try:
+        device = resolve_device(args.device)
+    except ValueError as exc:
+        ap.error(str(exc))
 
     wrapper = args.wrapper.lower()
     models = [m for s in args.models for m in s.split(",")]
@@ -528,12 +486,12 @@ def main(argv=None):
         print(f"  {c['model']:>12s}/{c['dataset']:<9s} R@20 {r['base']:.4f} -> {r['treat']:.4f} ({r['rel']*100:+.2f}%)  p={fmt_p(r['p_wilcoxon'])}")
 
     base = args.vs.lower()
-    result = evaluate_cells(wrapper, cells, args.checkpoint_dir, split=args.split, force=args.force, on_cell=show,
+    result = evaluate_cells(wrapper, cells, args.checkpoint_dir, device=device, split=args.split, force=args.force, on_cell=show,
                             base=base)
     if not result:
         print(f"No cell has both a '{base}' and a '{wrapper}' checkpoint in {args.checkpoint_dir}.")
         return 1
-    print("report:", write_report(wrapper, result, base=base))
+    print("report:", write_report(wrapper, result, device_name=device_label(device), base=base))
     return 0
 
 

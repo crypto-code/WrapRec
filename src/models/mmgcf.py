@@ -290,5 +290,5 @@ class MMGCF(GeneralRecommender):
 
     def full_sort_predict(self, interaction):
         user = interaction[0]
-        user_emb, item_emb = self.forward(self.norm_adj)
+        user_emb, item_emb = self.eval_embedding(lambda: self.forward(self.norm_adj))
         return torch.matmul(user_emb[user], item_emb.t())

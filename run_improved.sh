@@ -28,8 +28,6 @@ if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
     echo "run_improved.sh needs bash >= 4 (found ${BASH_VERSION}); on macOS install a newer bash and put it first on PATH." >&2
     exit 1
 fi
-export PYTORCH_ENABLE_MPS_FALLBACK=1
-export PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -n "$VIRTUAL_ENV" ] && [ -f "$VIRTUAL_ENV/bin/python" ]; then PYTHON="$VIRTUAL_ENV/bin/python"
@@ -68,7 +66,8 @@ while [[ $# -gt 0 ]]; do
             EXTRA_ARGS+=(--cfg); shift
             while [[ $# -gt 0 && "$1" != -* ]]; do EXTRA_ARGS+=("$1"); shift; done ;;
         -h|--help) sed -n 2,21p "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-            echo "Options: --wrapper NAME  -m MODELS|all|multimodal|cf  -d DATASETS|all  --all-models  --all-multimodal  --all-cf  --all-datasets"
+             echo "Options: --wrapper NAME  -m MODELS|all|multimodal|cf  -d DATASETS|all  --all-models  --all-multimodal  --all-cf  --all-datasets"
+             echo "         --device auto|cuda[:N]|mps|cpu (auto: CUDA > MPS > CPU)"
             echo "         -e EPOCHS  -s PATIENCE  -b BATCH  --lr LR  --cfg k=v ...  --force_retrain  --no_save_latest  --no-dashboard  --dashboard-port N (first port tried)  --keep-dashboard"
             echo "Wrappers: $("$PYTHON" -c "import sys; sys.path.insert(0, '$SCRIPT_DIR/src'); from wrappers import available_wrappers as a; print(' '.join(a()))")"
             exit 0 ;;

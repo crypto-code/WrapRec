@@ -13,11 +13,14 @@ from torch_geometric.utils import remove_self_loops, add_self_loops, degree
 import torch_geometric
 
 from common.abstract_recommender import GeneralRecommender
+from utils.graph_ops import knn_coo
 from common.loss import BPRLoss, EmbLoss
 from common.init import xavier_uniform_initialization
 
 
 class DRAGON(GeneralRecommender):
+    feature_graph_attributes = ('mm_adj',)
+
     def __init__(self, config, dataset):
         super(DRAGON, self).__init__(config, dataset)
 
@@ -151,13 +154,13 @@ class DRAGON(GeneralRecommender):
         mm_adj_file = os.path.join(self.cache_dir(self._dataset_path), 'mm_adj_{}{}.pt'.format(
             self.knn_k, self.feature_cache_suffix()))
         if use_cache and os.path.exists(mm_adj_file):
-            self.mm_adj = self.sparse_adj_to_device(torch.load(mm_adj_file))
+            self.mm_adj = self.sparse_adj_to_device(torch.load(mm_adj_file, map_location='cpu', weights_only=True))
         else:
             if self.v_feat is not None:
-                indices, image_adj = self.get_knn_adj_mat(self.image_embedding.weight.detach())
+                image_adj = knn_coo(self.image_embedding.weight, self.knn_k, binary=True, epsilon=1e-7)
                 self.mm_adj = image_adj
             if self.t_feat is not None:
-                indices, text_adj = self.get_knn_adj_mat(self.text_embedding.weight.detach())
+                text_adj = knn_coo(self.text_embedding.weight, self.knn_k, binary=True, epsilon=1e-7)
                 self.mm_adj = text_adj
             if self.v_feat is not None and self.t_feat is not None:
                 self.mm_adj = self.mm_image_weight * image_adj + (1.0 - self.mm_image_weight) * text_adj
@@ -166,32 +169,6 @@ class DRAGON(GeneralRecommender):
             if use_cache:
                 torch.save(self.mm_adj.cpu(), mm_adj_file)
             self.mm_adj = self.sparse_adj_to_device(self.mm_adj)
-
-    def get_knn_adj_mat(self, mm_embeddings):
-        context_norm = F.normalize(mm_embeddings, p=2, dim=-1)
-        n = context_norm.size(0)
-        knn_inds = []
-        chunk_size = 2048
-        with torch.no_grad():
-            norm_t = context_norm.transpose(1, 0)
-            for start in range(0, n, chunk_size):
-                end = min(start + chunk_size, n)
-                sim_chunk = torch.mm(context_norm[start:end], norm_t)
-                _, ind_chunk = torch.topk(sim_chunk, self.knn_k, dim=-1)
-                knn_inds.append(ind_chunk)
-        knn_ind = torch.cat(knn_inds, dim=0)
-        indices0 = torch.arange(n, device=self.device).unsqueeze(1).expand(-1, self.knn_k)
-        indices = torch.stack((indices0.reshape(-1), knn_ind.reshape(-1)), 0)
-        return indices, self.compute_normalized_laplacian(indices, (n, n))
-
-    def compute_normalized_laplacian(self, indices, adj_size):
-        adj = torch.sparse_coo_tensor(indices, torch.ones_like(indices[0], dtype=torch.float32), adj_size)
-        row_sum = 1e-7 + torch.sparse.sum(adj, -1).to_dense()
-        r_inv_sqrt = torch.pow(row_sum, -0.5)
-        rows_inv_sqrt = r_inv_sqrt[indices[0]]
-        cols_inv_sqrt = r_inv_sqrt[indices[1]]
-        values = rows_inv_sqrt * cols_inv_sqrt
-        return torch.sparse_coo_tensor(indices, values, adj_size)
 
     def pre_epoch_processing(self):
         user_graph_index, self.user_weight_matrix = self.topk_sample(self.k)
@@ -204,10 +181,7 @@ class DRAGON(GeneralRecommender):
         # ndarray([598918, 2]) for ml-imdb
         return np.column_stack((rows, cols))
 
-    def forward(self, interaction):
-        user_nodes = interaction[0]
-        pos_item_nodes = interaction[1] + self.n_users
-        neg_item_nodes = interaction[2] + self.n_users
+    def _embeddings(self):
         representation = None
 
         if self.v_feat is not None:
@@ -264,13 +238,22 @@ class DRAGON(GeneralRecommender):
         h = item_rep
         for i in range(self.n_layers):
             h = self.sparse_mm(self.mm_adj, h)
-        h_u1 = self.user_graph(user_rep, self.epoch_user_graph, self.user_weight_matrix)
+        if self.training:
+            neighbors, weights = self.epoch_user_graph, self.user_weight_matrix
+        else:
+            indices, weights = self.topk_sample(self.k, np.random.RandomState(0))
+            neighbors = torch.as_tensor(indices, dtype=torch.long, device=self.device)
+            weights = weights.to(self.device)
+        h_u1 = self.user_graph(user_rep, neighbors, weights)
         user_rep = user_rep + h_u1
         item_rep = item_rep + h
-        self.result_embed = torch.cat((user_rep, item_rep), dim=0)
-        user_tensor = self.result_embed[user_nodes]
-        pos_item_tensor = self.result_embed[pos_item_nodes]
-        neg_item_tensor = self.result_embed[neg_item_nodes]
+        return torch.cat((user_rep, item_rep), dim=0)
+
+    def forward(self, interaction):
+        self.result_embed = self._embeddings()
+        user_tensor = self.result_embed[interaction[0]]
+        pos_item_tensor = self.result_embed[interaction[1] + self.n_users]
+        neg_item_tensor = self.result_embed[interaction[2] + self.n_users]
         pos_scores = torch.sum(user_tensor * pos_item_tensor, dim=1)
         neg_scores = torch.sum(user_tensor * neg_item_tensor, dim=1)
         return pos_scores, neg_scores
@@ -293,14 +276,15 @@ class DRAGON(GeneralRecommender):
         return loss_value + reg_loss
 
     def full_sort_predict(self, interaction):
-        user_tensor = self.result_embed[:self.n_users]
-        item_tensor = self.result_embed[self.n_users:]
+        result = self.result_embed if self.training and self.result_embed is not None else self.eval_embedding(self._embeddings)
+        user_tensor = result[:self.n_users]
+        item_tensor = result[self.n_users:]
 
         temp_user_tensor = user_tensor[interaction[0], :]
         score_matrix = torch.matmul(temp_user_tensor, item_tensor.t())
         return score_matrix
 
-    def topk_sample(self, k):
+    def topk_sample(self, k, rng=np.random):
         user_graph_index = []
         count_num = 0
         user_weight_matrix = torch.zeros(len(self.user_graph_dict), k)
@@ -317,7 +301,7 @@ class DRAGON(GeneralRecommender):
                 user_graph_sample = list(self.user_graph_dict[i][0][:k])
                 user_graph_weight = list(self.user_graph_dict[i][1][:k])
                 while len(user_graph_sample) < k:
-                    rand_index = np.random.randint(0, len(user_graph_sample))
+                    rand_index = rng.randint(0, len(user_graph_sample))
                     user_graph_sample.append(user_graph_sample[rand_index])
                     user_graph_weight.append(user_graph_weight[rand_index])
                 user_graph_index.append(user_graph_sample)
@@ -347,11 +331,9 @@ class User_Graph_sample(torch.nn.Module):
         self.aggr_mode = aggr_mode
 
     def forward(self, features, user_graph, user_matrix):
-        u_features = features[user_graph]
-        user_matrix = user_matrix.unsqueeze(1)
-        u_pre = torch.matmul(user_matrix, u_features)
-        u_pre = u_pre.squeeze(1)
-        return u_pre
+        block = max(1, 4_194_304 // (user_graph.size(1) * features.size(1)))
+        return torch.cat([torch.bmm(w.unsqueeze(1), features[ids]).squeeze(1)
+                          for ids, w in zip(user_graph.split(block), user_matrix.split(block))])
 
 
 class GCN(torch.nn.Module):
@@ -427,5 +409,3 @@ class Base_gcn(MessagePassing):
 
     def __repr(self):
         return '{}({},{})'.format(self.__class__.__name__, self.in_channels, self.out_channels)
-
-

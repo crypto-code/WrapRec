@@ -14,6 +14,17 @@ import torch.nn.functional as F
 import torch.utils.checkpoint
 
 
+def _layer_norm(layer, x):
+    if x.device.type != 'mps':
+        return layer(x)
+    # The fused affine backward can return non-finite reductions for tiny
+    # per-fold batches on Intel MPS. Compute the same FP32 row normalization.
+    value = x.float()
+    centered = value - value.mean(dim=-1, keepdim=True)
+    unit = centered * (centered.square().mean(dim=-1, keepdim=True) + layer.eps).rsqrt()
+    return (unit * layer.weight + layer.bias).to(x.dtype)
+
+
 class MambaEnc(nn.Module):
     """Pure-PyTorch Mamba (S6) sequence encoder (mamba_ssm is not required).
 
@@ -47,7 +58,7 @@ class MambaEnc(nn.Module):
     def forward(self, tok, keep):                                # tok [B, T, d]; keep [B, T] bool -> [B, d]
         B, T, _ = tok.shape
         m = keep.float()[..., None]
-        x, z = self.inp(self.norm(tok)).chunk(2, -1)
+        x, z = self.inp(_layer_norm(self.norm, tok)).chunk(2, -1)
         x = F.silu(self.conv((x * m).transpose(1, 2))[..., :T].transpose(1, 2))
         dtr, Bm, Cm = self.xp(x).split([self.dtr, self.n, self.n], -1)
         dt = F.softplus(self.dtp(dtr)) * m                       # dt = 0 on skipped positions
@@ -55,19 +66,16 @@ class MambaEnc(nn.Module):
         h = torch.zeros(B, self.di, self.n, device=tok.device, dtype=tok.dtype)
         ys = []
         for t in range(T):
-            if not bool(keep[:, t].any()):
-                ys.append(torch.zeros(B, self.di, device=tok.device, dtype=tok.dtype))
-                continue
             args = (h, dt[:, t], Bm[:, t], Cm[:, t], x[:, t], A)
             if torch.is_grad_enabled():
                 h, y = torch.utils.checkpoint.checkpoint(self._step, *args, use_reentrant=False)
             else:
                 h, y = self._step(*args)
-            ys.append(y)
+            ys.append(y * m[:, t])
         o = self.out((torch.stack(ys, 1) + x * self.D) * F.silu(z))
         last = (torch.arange(T, device=tok.device)[None, :] * keep.long()).argmax(1)
         anyv = keep.any(1, keepdim=True).float()
-        return self.onorm(o[torch.arange(B, device=tok.device), last] * anyv) * anyv
+        return _layer_norm(self.onorm, o[torch.arange(B, device=tok.device), last] * anyv) * anyv
 
 
 class HistoryEncoder(nn.Module):
@@ -92,8 +100,7 @@ class HistoryEncoder(nn.Module):
             hs = torch.zeros(seq.shape[0], self.d, device=X.device, dtype=X.dtype)
             for t in range(seq.shape[1]):
                 m = keep[:, t]
-                if bool(m.any()):
-                    hs = torch.where(m[:, None], self.cell(X[seq[:, t].clamp(min=0)], hs), hs)
+                hs = torch.where(m[:, None], self.cell(X[seq[:, t].clamp(min=0)], hs), hs)
             return hs
         m = keep.float()
         return (X[seq.clamp(min=0)] * m[..., None]).sum(1) / m.sum(1, keepdim=True).clamp(min=1)

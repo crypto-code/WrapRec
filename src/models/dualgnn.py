@@ -146,10 +146,7 @@ class DualGNN(GeneralRecommender):
         # ndarray([598918, 2]) for ml-imdb
         return np.column_stack((rows, cols))
 
-    def forward(self, interaction):
-        user_nodes = interaction[0]
-        pos_item_nodes = interaction[1] + self.n_users
-        neg_item_nodes = interaction[2] + self.n_users
+    def _embeddings(self):
         representation = None
         if self.v_feat is not None:
             self.v_rep, self.v_preference = self.v_gcn(self.edge_index_dropv, self.edge_index, self.v_feat)
@@ -177,12 +174,21 @@ class DualGNN(GeneralRecommender):
 
         item_rep = representation[self.num_user:]
         ############################################ multi-modal information aggregation
-        h_u1 = self.user_graph(user_rep, self.epoch_user_graph, self.user_weight_matrix)
+        if self.training:
+            neighbors, weights = self.epoch_user_graph, self.user_weight_matrix
+        else:
+            indices, weights = self.topk_sample(self.k, np.random.RandomState(0))
+            neighbors = torch.as_tensor(indices, dtype=torch.long, device=self.device)
+            weights = weights.to(self.device)
+        h_u1 = self.user_graph(user_rep, neighbors, weights)
         user_rep = user_rep + h_u1
-        self.result_embed = torch.cat((user_rep, item_rep), dim=0)
-        user_tensor = self.result_embed[user_nodes]
-        pos_item_tensor = self.result_embed[pos_item_nodes]
-        neg_item_tensor = self.result_embed[neg_item_nodes]
+        return torch.cat((user_rep, item_rep), dim=0)
+
+    def forward(self, interaction):
+        self.result_embed = self._embeddings()
+        user_tensor = self.result_embed[interaction[0]]
+        pos_item_tensor = self.result_embed[interaction[1] + self.n_users]
+        neg_item_tensor = self.result_embed[interaction[2] + self.n_users]
         pos_scores = torch.sum(user_tensor * pos_item_tensor, dim=1)
         neg_scores = torch.sum(user_tensor * neg_item_tensor, dim=1)
         return pos_scores, neg_scores
@@ -205,14 +211,15 @@ class DualGNN(GeneralRecommender):
         return loss_value + reg_loss
 
     def full_sort_predict(self, interaction):
-        user_tensor = self.result_embed[:self.n_users]
-        item_tensor = self.result_embed[self.n_users:]
+        result = self.result_embed if self.training and self.result_embed is not None else self.eval_embedding(self._embeddings)
+        user_tensor = result[:self.n_users]
+        item_tensor = result[self.n_users:]
 
         temp_user_tensor = user_tensor[interaction[0], :]
         score_matrix = torch.matmul(temp_user_tensor, item_tensor.t())
         return score_matrix
 
-    def topk_sample(self, k):
+    def topk_sample(self, k, rng=np.random):
         user_graph_index = []
         count_num = 0
         user_weight_matrix = torch.zeros(len(self.user_graph_dict), k)
@@ -229,7 +236,7 @@ class DualGNN(GeneralRecommender):
                 user_graph_sample = list(self.user_graph_dict[i][0][:k])
                 user_graph_weight = list(self.user_graph_dict[i][1][:k])
                 while len(user_graph_sample) < k:
-                    rand_index = np.random.randint(0, len(user_graph_sample))
+                    rand_index = rng.randint(0, len(user_graph_sample))
                     user_graph_sample.append(user_graph_sample[rand_index])
                     user_graph_weight.append(user_graph_weight[rand_index])
                 user_graph_index.append(user_graph_sample)
@@ -258,11 +265,9 @@ class User_Graph_sample(torch.nn.Module):
         self.aggr_mode = aggr_mode
 
     def forward(self, features, user_graph, user_matrix):
-        u_features = features[user_graph]
-        user_matrix = user_matrix.unsqueeze(1)
-        u_pre = torch.matmul(user_matrix, u_features)
-        u_pre = u_pre.squeeze(1)
-        return u_pre
+        block = max(1, 4_194_304 // (user_graph.size(1) * features.size(1)))
+        return torch.cat([torch.bmm(w.unsqueeze(1), features[ids]).squeeze(1)
+                          for ids, w in zip(user_graph.split(block), user_matrix.split(block))])
 
 
 class GCN(torch.nn.Module):
@@ -345,5 +350,4 @@ class Base_gcn(MessagePassing):
 
     def __repr(self):
         return '{}({},{})'.format(self.__class__.__name__, self.in_channels, self.out_channels)
-
 

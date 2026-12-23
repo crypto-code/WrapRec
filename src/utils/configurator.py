@@ -8,7 +8,7 @@
 import re
 import os
 import yaml
-import torch
+from utils.device import resolve_device
 
 
 class Config(object):
@@ -53,14 +53,13 @@ class Config(object):
             config_dict (dict): the external parameter dictionaries, default is None.
         """
         # load dataset config file yaml
-        if config_dict is None:
-            config_dict = {}
+        config_dict = dict(config_dict or {})
         config_dict["model"] = model
         config_dict["dataset"] = dataset
         # model type
         self.final_config_dict = self._load_dataset_model_config(config_dict, mg)
         # config in cmd and main.py are latest
-        self.final_config_dict.update(config_dict)
+        self._merge(self.final_config_dict, config_dict)
         self._set_default_parameters()
         self._init_device()
 
@@ -93,7 +92,7 @@ class Config(object):
                     fdata = yaml.load(f.read(), Loader=self._build_yaml_loader())
                     if fdata.get("hyper_parameters"):
                         hyper_parameters.extend(fdata["hyper_parameters"])
-                    file_config_dict.update(fdata)
+                    self._merge(file_config_dict, fdata)
 
         file_config_dict["hyper_parameters"] = hyper_parameters
 
@@ -105,6 +104,13 @@ class Config(object):
             file_config_dict["data_path"] = repo_data_dir + os.sep
 
         return file_config_dict
+
+    @staticmethod
+    def _merge(config, overrides):
+        # A legacy selector at a higher configuration layer can override a lower device setting.
+        if 'use_gpu' in overrides and 'device' not in overrides:
+            config.pop('device', None)
+        config.update(overrides)
 
     def _build_yaml_loader(self):
         loader = yaml.FullLoader
@@ -135,19 +141,9 @@ class Config(object):
             self.final_config_dict["hyper_parameters"] += ["seed"]
 
     def _init_device(self):
-        use_gpu = self.final_config_dict["use_gpu"]
-        if use_gpu:
-            if torch.cuda.is_available():
-                os.environ["CUDA_VISIBLE_DEVICES"] = str(
-                    self.final_config_dict["gpu_id"]
-                )
-                self.final_config_dict["device"] = torch.device("cuda")
-            elif torch.backends.mps.is_available():
-                self.final_config_dict["device"] = torch.device("mps")
-            else:
-                self.final_config_dict["device"] = torch.device("cpu")
-        else:
-            self.final_config_dict["device"] = torch.device("cpu")
+        cfg = self.final_config_dict
+        cfg['device'] = resolve_device(cfg.get('device'), use_gpu=cfg.get('use_gpu', True),
+                                       gpu_id=cfg.get('gpu_id', 0))
 
     def __setitem__(self, key, value):
         if not isinstance(key, str):

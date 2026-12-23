@@ -50,6 +50,7 @@ from .modules.copurchase import CooccurrenceGraphs, user_folds
 from .modules.history import train_histories
 from .muse import MuseWrapper
 from .chase import _flag
+from utils.graph_ops import edge_mm
 
 
 @register_wrapper('compass')
@@ -91,8 +92,8 @@ class CompassWrapper(MuseWrapper):
         # ---- 2./3. archetypes: router, empirical prior, shrinkage, low-rank experts --------------------
         if self.use_route:
             per = max(1, int(hp('prof_dim', 256)) // len(self.content.keys))
-            X = torch.cat([getattr(self.content, f'z0_{k}')[:, :per] for k in self.content.keys], 1).float()
-            self.register_buffer('prof_item', X.to(dev), persistent=False)
+            self.profile_width = per
+            self.register_buffer('prof_item', self._profile_items().to(dev), persistent=False)
             K = int(hp('archetypes', 64))
             self.to(dev)
             users = (self.hseq >= 0).any(1)
@@ -110,11 +111,11 @@ class CompassWrapper(MuseWrapper):
                 self.register_buffer('Wc', torch.zeros(self.n_users, K), persistent=False)
                 self.register_buffer('inv_mass', torch.ones(K), persistent=False)
                 coo = self._train_csr.tocoo()
-                self._Rt = torch.sparse_coo_tensor(torch.from_numpy(np.stack([coo.col, coo.row]).astype(np.int64)),
-                                                   torch.ones(coo.nnz), (self.n_items, self.n_users)).coalesce()
+                self.register_buffer('prior_edges', torch.from_numpy(np.stack([coo.col, coo.row]).astype(np.int64)),
+                                     persistent=False)
+                self.register_buffer('prior_weights', torch.ones(coo.nnz), persistent=False)
         self.to(dev)
         if self.use_route and self.use_prior:
-            self._Rt = self._Rt.to(dev)
             self._refresh_prior()
         self._reset()
 
@@ -143,6 +144,10 @@ class CompassWrapper(MuseWrapper):
         return self._hv[f]
 
     # ------------------------------------------------------------------ archetype prior (non-parametric)
+    def _profile_items(self):
+        return torch.cat([getattr(self.content, f'z0_{k}')[:, :self.profile_width]
+                          for k in self.content.keys], dim=1).float()
+
     @torch.no_grad()
     def _refresh_prior(self):
         """prior[k, j] = (weighted count of archetype-k users who bought j) / (archetype mass + 1), from the current
@@ -156,7 +161,8 @@ class CompassWrapper(MuseWrapper):
             keep = seq >= 0
             Wc[a:a + 8192] = self.router(history_profile(self.prof_item, seq, keep), keep.any(1))[0]
         mass = Wc.sum(0)
-        self.prior.copy_(torch.sparse.mm(self._Rt, Wc).T / (mass[:, None] + 1.0))
+        counts = edge_mm(self.prior_edges, self.prior_weights, Wc, self.n_items)
+        self.prior.copy_(counts.T / (mass[:, None] + 1.0))
         self.Wc.copy_(Wc)
         self.inv_mass.copy_(1.0 / (mass + 1.0))
         self.router.train(was)
@@ -174,10 +180,19 @@ class CompassWrapper(MuseWrapper):
         if self.use_route and self.use_prior:
             self._refresh_prior()
 
-    def load_state_dict(self, state_dict, strict=True):
-        out = super().load_state_dict(state_dict, strict)
+    def post_epoch_processing(self):
+        # Tune the blend and score validation with the current router, as a
+        # fresh checkpoint load will. The previous training prior is stale.
         if self.use_route and self.use_prior:
             self._refresh_prior()
+        return super().post_epoch_processing()
+
+    def load_state_dict(self, state_dict, strict=True):
+        out = super().load_state_dict(state_dict, strict)
+        if self.use_route:
+            self.prof_item.copy_(self._profile_items())
+            if self.use_prior:
+                self._refresh_prior()
         return out
 
     # ------------------------------------------------------------------ the scorer

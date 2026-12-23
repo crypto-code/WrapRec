@@ -16,7 +16,7 @@ from logging import getLogger
 
 from utils.utils import early_stopping, dict2str
 from utils.topk_evaluator import TopKEvaluator
-from utils.results_store import ckpt_file
+from utils.results_store import ckpt_file, load_state_strict
 
 
 class AbstractTrainer(object):
@@ -180,14 +180,14 @@ class Trainer(AbstractTrainer):
         self.model.train()
         loss_func = loss_func or self.model.calculate_loss
         total_loss = None
-        loss_batches = []
         total_batches = len(train_data)
         if hasattr(self, "monitor") and self.monitor:
             self.monitor.start_epoch(epoch_idx, total_batches)
 
         for batch_idx, interaction in enumerate(train_data):
             self.optimizer.zero_grad()
-            second_inter = interaction.clone()
+            mirror_step = self.mg and batch_idx % self.beta == 0
+            second_inter = interaction.clone() if mirror_step else None
             losses = loss_func(interaction)
 
             if isinstance(losses, tuple):
@@ -223,7 +223,7 @@ class Trainer(AbstractTrainer):
                     self.monitor.live.set_terms(getattr(self.model, "term_names", None))
                 self.monitor.update_batch(batch_idx + 1, total_batches, batch_loss_val)
 
-            if self.mg and batch_idx % self.beta == 0:
+            if mirror_step:
                 first_loss = self.alpha1 * loss
                 first_loss.backward()
 
@@ -251,22 +251,10 @@ class Trainer(AbstractTrainer):
             if self.clip_grad_norm:
                 clip_grad_norm_(self.model.parameters(), **self.clip_grad_norm)
             self.optimizer.step()
-            loss_batches.append(loss.detach())
-            if (batch_idx + 1) % 10 == 0:
-                if str(self.device) == "mps" or (
-                    isinstance(self.device, torch.device) and self.device.type == "mps"
-                ):
-                    if hasattr(torch, "mps") and torch.backends.mps.is_available():
-                        torch.mps.empty_cache()
-                elif str(self.device) == "cuda" or (
-                    isinstance(self.device, torch.device) and self.device.type == "cuda"
-                ):
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
             # for test
             # if batch_idx == 0:
             #    break
-        return total_loss, loss_batches
+        return total_loss, []
 
     def _valid_epoch(self, valid_data):
         r"""Valid the model with valid data
@@ -370,10 +358,10 @@ class Trainer(AbstractTrainer):
             try:
                 try:
                     ckpt = torch.load(
-                        latest_ckpt_file, map_location=self.device, weights_only=False
+                        latest_ckpt_file, map_location='cpu', weights_only=False
                     )
                 except TypeError:
-                    ckpt = torch.load(latest_ckpt_file, map_location=self.device)
+                    ckpt = torch.load(latest_ckpt_file, map_location='cpu')
                 is_converged = ckpt.get("converged", False)
                 ckpt_epoch = ckpt.get("epoch", 0)
                 if is_converged or ckpt_epoch >= self.epochs - 1:
@@ -382,7 +370,7 @@ class Trainer(AbstractTrainer):
                         f"✨ [RESUME] Run for {model_name} on {dataset_name} ({mode_tag}) already completed at epoch {ckpt_epoch + 1}. Restoring best results."
                     )
                     if "state_dict" in ckpt:
-                        self.model.load_state_dict(ckpt["state_dict"])
+                        load_state_strict(self.model, ckpt["state_dict"])
                     self.best_valid_score = ckpt.get("best_valid_score", -1)
                     self.best_valid_result = ckpt.get("best_valid_result", {})
                     self.best_test_upon_valid = ckpt.get("best_test_upon_valid", {})
@@ -403,7 +391,7 @@ class Trainer(AbstractTrainer):
                     )
                 else:
                     # Partially completed run, restore state and continue
-                    self.model.load_state_dict(ckpt["state_dict"])
+                    load_state_strict(self.model, ckpt["state_dict"])
                     if "optimizer_state_dict" in ckpt:
                         self.optimizer.load_state_dict(ckpt["optimizer_state_dict"])
                     if "lr_scheduler_state_dict" in ckpt:
@@ -424,10 +412,7 @@ class Trainer(AbstractTrainer):
                         f"🔄 [RESUME] Resuming {model_name} on {dataset_name} ({mode_tag}) from epoch {self.start_epoch} (Epoch {self.start_epoch + 1}/{self.epochs}) (Best valid {self.valid_metric}: {self.best_valid_score:.4f})"
                     )
             except Exception as e:
-                self.logger.error(
-                    f"Failed to resume from {latest_ckpt_file}: {e}. Starting fresh training.",
-                    exc_info=True,
-                )
+                raise RuntimeError(f'Cannot resume {latest_ckpt_file}; use --force_retrain to start over') from e
 
         stop_flag = False
         diverged = False
@@ -569,17 +554,6 @@ class Trainer(AbstractTrainer):
                     self.logger.info(stop_output)
                     break
 
-            if str(self.device) == "mps" or (
-                isinstance(self.device, torch.device) and self.device.type == "mps"
-            ):
-                if hasattr(torch, "mps") and torch.backends.mps.is_available():
-                    torch.mps.empty_cache()
-            elif str(self.device) == "cuda" or (
-                isinstance(self.device, torch.device) and self.device.type == "cuda"
-            ):
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-
         if not diverged:
             drop_latest()
         best_epoch = max(1, self.best_epoch)
@@ -613,7 +587,7 @@ class Trainer(AbstractTrainer):
             _, topk_index = torch.topk(
                 scores, max(self.config["topk"]), dim=-1
             )  # nusers x topk
-            batch_matrix_list.append(topk_index)
+            batch_matrix_list.append(topk_index.cpu())
         return self.evaluator.evaluate(
             batch_matrix_list, eval_data, is_test=is_test, idx=idx
         )

@@ -10,6 +10,14 @@ from .modules.common import rowz
 class HeadWrapper(GeneralRecommenderWrapper):
     """Shared plumbing for wrappers that carry a ContentHead trained standalone next to the backbone."""
 
+    @classmethod
+    def supports(cls, backbone, config):
+        if not any(v is not None for v in backbone.modal_features.values()):
+            return False, 'the content head needs at least one item modality'
+        if not config['use_neg_sampling'] or config['use_full_sampling']:
+            return False, 'the content head needs (user, positive, negative) training batches'
+        return True, ''
+
     def __init__(self, config, dataloader, backbone):
         super().__init__(config, dataloader, backbone)
         self.head = ContentHead(backbone.modal_features, dataloader.inter_matrix(form='coo'),

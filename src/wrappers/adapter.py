@@ -4,10 +4,11 @@ import torch
 from . import register_wrapper
 from .base import GeneralRecommenderWrapper
 from .modules.injector import FeatureInjector
+from .modules.graph_state import FeatureGraphState
 
 
 @register_wrapper('adapter')
-class FeatureAdapterWrapper(GeneralRecommenderWrapper):
+class FeatureAdapterWrapper(FeatureGraphState, GeneralRecommenderWrapper):
     """Trainable feature adapter in front of the backbone: per modality ``x' = x + s * B(A(LayerNorm(x)))``
     (low rank, ``B`` zero-initialised, so training starts exactly at the backbone's raw-feature solution).
 
@@ -21,6 +22,8 @@ class FeatureAdapterWrapper(GeneralRecommenderWrapper):
 
     @classmethod
     def supports(cls, backbone, config):
+        if not any(v is not None for v in backbone.modal_features.values()):
+            return False, 'adapter needs at least one item modality'
         if config['req_training'] is False and not any(p.requires_grad for p in backbone.parameters()):
             return False, 'backbone has no gradient path to train an adapter (non-gradient model)'
         return True, ''
@@ -30,16 +33,18 @@ class FeatureAdapterWrapper(GeneralRecommenderWrapper):
         self.injector = FeatureInjector(backbone.modal_features, rank=int(self.hp('rank', 64)))
         self.refresh = int(self.hp('graph_refresh', 5))
         self._epoch = 0
-        self.backbone.set_modal_features(self.injector())  # identity now; fixes the module structure
+        self.backbone.set_modal_features({k: self.injector.raw(k) for k in self.injector.keys})
+        self.register_load_state_dict_post_hook(self._after_load)
 
     def forward(self):
         """Adapted features as ``{'v': ..., 't': ...}``."""
         return self.injector()
 
     def _push(self):
-        self.backbone.set_modal_features(self.forward())
+        self.backbone.set_modal_features(self.eval_embedding(self.forward))
 
     def _refresh_graphs(self):
+        self.clear_eval_embedding()
         with torch.no_grad():
             self.backbone.set_modal_features(self.injector())
             self.backbone.rebuild_feature_graphs()
@@ -58,8 +63,6 @@ class FeatureAdapterWrapper(GeneralRecommenderWrapper):
         self._push()
         return self.backbone_scores(interaction)
 
-    def load_state_dict(self, state_dict, strict=True):
-        out = super().load_state_dict(state_dict, strict)
-        if self.refresh > 0:
+    def _after_load(self, module, incompatible_keys):
+        if self.refresh > 0 and not self._loaded_feature_graph:
             self._refresh_graphs()
-        return out

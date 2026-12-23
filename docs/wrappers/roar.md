@@ -42,7 +42,7 @@ $f_j$ is the item train count. When $z_B^\top z_B\le 10^{-6}$, `orth_project` ke
 
 `__init__(config, dataloader, backbone)` reads at least one modality table from the backbone. It uses the train matrix for counts and membership, and re-reads the file's train rows for `[U, history]` [histories](../DATA_PIPELINE.md#histories-for-content-scorers). User conditioning uses `backbone.user_tables()` when available, and `_validation` reads validation positives only for automatic blend selection.
 
-[`_push`](../../src/wrappers/roar.py#L228-L230) calls `self.backbone.set_modal_features(self.injector(self.lat()[1]))` to install $X'_m$ with $h$ as input. During loss evaluation, `_new_step` first masks the positive and samples history dropout; user-table reads are intercepted by [`UserDelta`](../../src/wrappers/roar.py#L54-L68). [`_fuse`](../../src/wrappers/roar.py#L292-L299) implements the residual equation:
+[`_push`](../../src/wrappers/roar.py#L234-L236) evaluates `self.injector(self.lat()[1])` to install $X'_m$ with $h$ as input, reusing the projected features across evaluation batches. During loss evaluation, `_new_step` first masks the positive and samples history dropout; user-table reads are intercepted by [`UserDelta`](../../src/wrappers/roar.py#L55-L69). [`_fuse`](../../src/wrappers/roar.py#L299-L306) implements the residual equation:
 
 ```python
 g, n_u = self._scorer(users)
@@ -61,7 +61,7 @@ return s_b + extra * (n_u > 0).float()[:, None]
 | `pre_epoch_processing()` | No batch -> performs any scheduled feature graph refresh, then calls the backbone hook. |
 | `post_epoch_processing()` | No batch -> calls the backbone hook and, at the configured interval in auto mode, updates `c_val` and returns a log message. |
 
-The raw catalog features and histories are reconstructed on reload; the PCA bases and selected `c_val` are checkpointed. For backbones that evaluate from a training representation cache, the user-table changes during evaluation may reach the scores through that cache rather than a fresh backbone forward.
+The raw catalog features and histories are reconstructed on reload. The PCA bases, selected `c_val`, and active feature graph state are checkpointed. Evaluation builds its user representation from the restored weights and the visible train history.
 
 ## Configuration
 

@@ -66,7 +66,18 @@ class GATConv(MessagePassing):
         # alpha = F.tanh(alpha)
         # self.alpha = F.leaky_relu(self.alpha)
         # alpha = torch.sigmoid(alpha)
-        self.alpha = softmax(self.alpha, edge_index_i, num_nodes=size_i)
+        if self.alpha.device.type == 'mps':
+            # PyTorch 2.2 MPS lacks scatter_reduce(amax). Only the detached
+            # stability shift needs it; the softmax and its gradients stay on MPS.
+            idx_cpu = edge_index_i.cpu()
+            maxima = torch.zeros(size_i, dtype=self.alpha.dtype).scatter_reduce_(
+                0, idx_cpu, self.alpha.detach().cpu(), reduce='amax', include_self=False,
+            ).to(self.alpha.device)
+            exp = (self.alpha - maxima[edge_index_i]).exp()
+            sums = exp.new_zeros(size_i).index_add_(0, edge_index_i, exp)
+            self.alpha = exp / (sums[edge_index_i] + 1e-16)
+        else:
+            self.alpha = softmax(self.alpha, edge_index_i, num_nodes=size_i)
         # Sample attention coefficients stochastically.
         # alpha = F.dropout(alpha, p=self.dropout, training=self.training)
         return x_j*self.alpha.view(-1,1)
@@ -211,7 +222,7 @@ class GRCN(GeneralRecommender):
 
         self.model_specific_conf = nn.Parameter(nn.init.xavier_normal_(torch.rand((num_user+num_item, num_model))))
 
-        self.result = nn.init.xavier_normal_(torch.rand((num_user+num_item, dim_x))).to(self.device)
+        self.result = None
         
         
     def _apply_modal_features(self):
@@ -325,11 +336,11 @@ class GRCN(GeneralRecommender):
         return loss + reg_loss
         
     def full_sort_predict(self, interaction):
-        user_tensor = self.result[:self.n_users]
-        item_tensor = self.result[self.n_users:]
+        result = self.result if self.training and self.result is not None else self.eval_embedding(self.forward)
+        user_tensor = result[:self.n_users]
+        item_tensor = result[self.n_users:]
 
         temp_user_tensor = user_tensor[interaction[0], :]
         score_matrix = torch.matmul(temp_user_tensor, item_tensor.t())
         return score_matrix
-
 

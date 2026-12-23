@@ -231,6 +231,7 @@ __marimo__/
 
 # Datasets and large tensor files
 /data/*/
+/research_docs/
 !/data/README.md
 *.npy
 *.inter

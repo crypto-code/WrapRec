@@ -33,7 +33,7 @@ python scripts/eval_significance.py --wrapper adapter -m VBPR -d baby
 python scripts/eval_significance.py --wrapper muse --vs chase -m VBPR -d baby
 ```
 
-Use canonical model capitalization to match checkpoint filenames, and pass `--checkpoint_dir` if you used a custom root. The [script](../scripts/eval_significance.py) reloads both arms, stores per-user scores and top-50 lists under `saved/per_user/`, and checks that they evaluate the same users in the same order. Use `--force` to recompute cached scores and tests. Choose `--split valid` explicitly if you need validation rather than the default test comparison.
+Use canonical model capitalization to match checkpoint filenames, pass `--checkpoint_dir` if you used a custom root, and select `--device mps` or `--device cpu` to override automatic device selection. The [script](../scripts/eval_significance.py) reloads both arms, stores per-user scores and top-50 lists under `saved/per_user/`, and checks that they evaluate the same users in the same order. Cache reuse checks the checkpoint identity and scoring device. Use `--force` to recompute cached scores and tests. Choose `--split valid` explicitly if you need validation rather than the default test comparison.
 
 Results go to `reports/<wrapper>_significance.{md,json}` (or `reports/<wrapper>_vs_<other>_significance.*`). The paired table reports a two-sided Wilcoxon test for Recall@20 and NDCG@20, Holm-adjusted across the stored cells per metric, and a paired bootstrap interval for relative gain. These tests pair users within the checkpoints being compared. Keep the data split, item mapping, and evaluation users aligned, and repeat across matched seeds separately to measure run-to-run variation.
 

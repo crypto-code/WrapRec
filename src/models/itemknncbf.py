@@ -9,17 +9,13 @@ Reference:
 """
 
 
-import os
-import random
 import numpy as np
-import scipy.sparse as sp
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from common.abstract_recommender import GeneralRecommender
-from common.loss import BPRLoss, EmbLoss, L2Loss
-from utils.utils import build_sim, compute_normalized_laplacian, build_knn_neighbourhood
+from utils.graph_ops import topk_neighbors
 
 
 class ItemKNNCBF(GeneralRecommender):
@@ -29,16 +25,7 @@ class ItemKNNCBF(GeneralRecommender):
         self.knn_k = config['knn_k'][0] if isinstance(config['knn_k'], list) else config['knn_k']
         self.shrink = config['shrink'][0] if isinstance(config['shrink'], list) else config['shrink']
 
-        # load dataset info
-        interaction_matrix = dataset.inter_matrix(form='coo').astype(np.float32)
-        values = interaction_matrix.data
-        indices = np.vstack((interaction_matrix.row, interaction_matrix.col))
-
-        i = torch.LongTensor(indices)
-        v = torch.FloatTensor(values)
-        shape = interaction_matrix.shape
-
-        r_matrix = self.sparse_adj_to_device(torch.sparse_coo_tensor(i, v, torch.Size(shape)))
+        self.interactions = dataset.inter_matrix(form='csr').astype(np.float32)
 
         # The raw image rows have L2 norm ~77 and the text rows ~1, so the cosine of the plain
         # concatenation is ~99.98% image (the weaker modality). modality_norm puts every modality
@@ -58,57 +45,34 @@ class ItemKNNCBF(GeneralRecommender):
         else:
             item_fea = self.t_feat
 
-        self.dummy_embeddings = nn.Parameter(torch.Tensor([0.5, 0.5]))
-
-        # build item-item sim matrix
+        # Retain the legacy checkpoint key without advertising a trainable scorer.
+        self.dummy_embeddings = nn.Parameter(torch.tensor([0.5, 0.5]), requires_grad=False)
         if item_fea is not None:
-            item_sim = self.build_item_sim_matrix_with_blocks(item_fea.cpu())
-            self.scores_matrix = self.sparse_mm(r_matrix, item_sim)
+            neighbors, weights = topk_neighbors(item_fea, self.knn_k, shrink=self.shrink)
         else:
-            self.scores_matrix = torch.zeros((self.n_users, self.n_items))
-
-    def build_item_sim_matrix_with_blocks(self, features, block_size=1000):
-        from tqdm import tqdm
-        """
-        分块计算物品相似矩阵并显示进度条。
-
-        :param features: Tensor, 物品特征向量,形状为 (num_items, feature_dim)
-        :param block_size: int, 分块大小,默认 1000
-        :return: Tensor, 权重邻接矩阵
-        """
-        num_items = features.size(0)
-        i_norm = torch.norm(features, p=2, dim=-1, keepdim=True)
-        shrink = self.shrink
-
-        # 初始化相似矩阵
-        weighted_adjacency_matrix = torch.zeros(num_items, num_items, device=features.device)
-
-        # 分块计算
-        for start_idx in tqdm(range(0, num_items, block_size), desc="Computing item similarities"):
-            end_idx = min(start_idx + block_size, num_items)
-
-            # 当前分块
-            block_features = features[start_idx:end_idx]
-            block_norm = i_norm[start_idx:end_idx]
-
-            # 计算分块与所有物品的相似性
-            ij = torch.mm(block_features, features.T)
-            ij_norm = block_norm * i_norm.T + shrink
-            sim = ij.div(ij_norm)
-
-            # top-k
-            knn_val, knn_ind = torch.topk(sim, self.knn_k, dim=-1)
-            weighted_adjacency_matrix[start_idx:end_idx] = (torch.zeros_like(sim)
-                                                            .scatter_(-1, knn_ind, knn_val))
-
-        return weighted_adjacency_matrix
+            neighbors = torch.empty((self.n_items, 0), dtype=torch.long)
+            weights = torch.empty((self.n_items, 0))
+        self.register_buffer('neighbors', neighbors, persistent=False)
+        self.register_buffer('neighbor_weights', weights, persistent=False)
 
     def calculate_loss(self, interaction):
-        tmp_v = torch.tensor(0.0)
-        return tmp_v
+        return self.neighbor_weights.new_zeros(())
 
     def full_sort_predict(self, interaction):
         user = interaction[0]
-        scores = self.scores_matrix[user.cpu()].to(user.device)
+        scores = self.neighbor_weights.new_zeros((len(user), self.n_items))
+        k = self.neighbors.size(1)
+        if not k:
+            return scores
+        history = self.interactions[user.cpu().numpy()]
+        rows = np.repeat(np.arange(len(user)), np.diff(history.indptr))
+        step = max(1, 262_144 // k)
+        for lo in range(0, rows.size, step):
+            end = lo + step
+            items = torch.as_tensor(history.indices[lo:end], device=user.device, dtype=torch.long)
+            batch_rows = torch.as_tensor(rows[lo:end], device=user.device)
+            counts = torch.as_tensor(history.data[lo:end], device=user.device)
+            flat_ids = batch_rows[:, None] * self.n_items + self.neighbors[items]
+            messages = self.neighbor_weights[items] * counts[:, None]
+            scores.flatten().index_add_(0, flat_ids.flatten(), messages.flatten())
         return scores
-

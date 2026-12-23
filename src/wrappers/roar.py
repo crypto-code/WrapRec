@@ -37,10 +37,11 @@ from torch.nn.utils import parametrize
 
 from . import register_wrapper
 from .base import GeneralRecommenderWrapper
-from .modules.common import TrainSet, kl_distill, rowz
+from .modules.common import TrainSet, contains_sorted, kl_distill, rowz, validation_pairs, validation_recall
 from .modules.content import ContentCode
 from .modules.history import train_histories, valid_positives
 from .modules.injector import FeatureInjector
+from .modules.graph_state import FeatureGraphState
 from .modules.pseudo_user import PseudoUser
 from .modules.scorer import ResidualScorer, orth_project
 
@@ -69,7 +70,7 @@ class UserDelta(nn.Module):
 
 
 @register_wrapper('roar')
-class RoarWrapper(GeneralRecommenderWrapper):
+class RoarWrapper(FeatureGraphState, GeneralRecommenderWrapper):
     """ROAR: content encoder + feature injector + pseudo-user encoder + residual scorer around the backbone, trained jointly with it by one custom loss."""
     standalone = True
     side = 'both'
@@ -78,6 +79,8 @@ class RoarWrapper(GeneralRecommenderWrapper):
     def supports(cls, backbone, config):
         if not any(v is not None for v in backbone.modal_features.values()):
             return False, 'roar needs modality features'
+        if config['use_neg_sampling'] and config['use_full_sampling']:
+            return False, 'roar needs user and positive item IDs in each training batch'
         return True, ''
 
     # ------------------------------------------------------------------ construction
@@ -115,6 +118,8 @@ class RoarWrapper(GeneralRecommenderWrapper):
         self.injector = None
         if _flag(hp('inject', 1)) and self.has_params:
             self.injector = FeatureInjector(feats, rank=int(hp('inject_rank', 64)), cond_dim=dim)
+            # Install the identity slots before the optimizer or strict checkpoint load.
+            self.backbone.set_modal_features({k: self.injector.raw(k) for k in self.injector.keys})
 
         coo = dataloader.inter_matrix(form='coo')
         self.train_set = TrainSet(coo, self.n_items)
@@ -150,7 +155,8 @@ class RoarWrapper(GeneralRecommenderWrapper):
         self.to(self.device)
         with torch.no_grad():
             for i, (owner, attr) in enumerate(self._tables):
-                parametrize.register_parametrization(owner, attr, UserDelta(self, i, self.n_users, self.user_mode))
+                parametrize.register_parametrization(owner, attr, UserDelta(self, i, self.n_users, self.user_mode),
+                                                     unsafe=True)
         self._reset()
 
     # ------------------------------------------------------------------ per-step state
@@ -164,7 +170,7 @@ class RoarWrapper(GeneralRecommenderWrapper):
     def load_state_dict(self, state_dict, strict=True):
         out = super().load_state_dict(state_dict, strict)
         self._reset()
-        if self.refresh > 0:
+        if self.refresh > 0 and not self._loaded_feature_graph:
             self._refresh_graphs()
         return out
 
@@ -183,7 +189,7 @@ class RoarWrapper(GeneralRecommenderWrapper):
         N, dev = self.n_items, self.hseq.device
         if self.user_mode != 'none':
             key = torch.arange(self.n_users, device=dev)[:, None] * N + self.hseq.clamp(min=0)
-            hit = torch.isin(key, users * N + pos)
+            hit = contains_sorted((users * N + pos).sort().values, key)
             self._keep_mask = (torch.rand(self.hseq.shape, device=dev) > self.hist_dropout) & ~hit
         else:
             seq = self.hseq[users]
@@ -227,11 +233,12 @@ class RoarWrapper(GeneralRecommenderWrapper):
 
     def _push(self):
         if self.injector is not None:
-            self.backbone.set_modal_features(self.injector(self.lat()[1]))
+            self.backbone.set_modal_features(self.eval_embedding(lambda: self.injector(self.lat()[1])))
 
     def _refresh_graphs(self):
         if self.injector is None:
             return
+        self.clear_eval_embedding()
         self._reset()
         with torch.no_grad():
             self.backbone.set_modal_features(self.injector(self.lat()[1]))
@@ -323,20 +330,18 @@ class RoarWrapper(GeneralRecommenderWrapper):
         self._push()
         grid = C_GRID
         rec = torch.zeros(len(grid), device=self.hseq.device)
-        for a in range(0, len(users_np), 1024):
-            un = users_np[a:a + 1024]
+        block = min(1024, max(1, 4_194_304 // self.n_items))
+        for a in range(0, len(users_np), block):
+            un = users_np[a:a + block]
             u = torch.as_tensor(un, device=self.hseq.device)
             s_b = self.backbone.full_sort_predict([u]).float()
             g, n_u = self._scorer(u)
             sd = s_b.std(1, keepdim=True).clamp(min=1e-6)
             base = sd * self.scorer.lam(self.phi)[None, :] * orth_project(g, (s_b - s_b.mean(1, keepdim=True)) / sd)
             base = base * (n_u > 0).float()[:, None]
-            seen = torch.from_numpy(self._train_csr[un].toarray() > 0).to(s_b.device)
-            pos = torch.from_numpy(vcsr[un].toarray() > 0).to(s_b.device)
-            n_pos = pos.sum(1).clamp(min=1).float()
+            pairs = validation_pairs(self._train_csr, vcsr, un, s_b.device)
             for i, c in enumerate(grid):
-                top = (s_b + c * base).masked_fill(seen, float('-inf')).topk(20, 1).indices
-                rec[i] += (pos.gather(1, top).sum(1).float() / n_pos).sum()
+                rec[i] += validation_recall(s_b + c * base, pairs)
         best = 0
         for i in range(1, len(grid)):
             if rec[i] > rec[best]:

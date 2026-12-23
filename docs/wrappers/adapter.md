@@ -33,7 +33,7 @@ For `adapter`, `cond` is `None`; each `self.maps[k]` is a [`ZeroInitResidual`](.
 | `full_sort_predict(interaction)` | `[users, train_mask]` -> the backbone's `[B, N]` scores after installing the features. |
 | `pre_epoch_processing()` | No batch -> refreshes supported feature graphs at the configured interval with gradients off, then runs the backbone hook. |
 
-With the default interval, the first refresh is before epoch 6. The wrapper also calls the refresh after its `load_state_dict` when enabled. This uses [the backbone graph hook](../WRAPPERS.md#read-or-change-backbone-inputs) without writing to its raw-feature disk cache. Use a backbone whose loss depends on live input features (for example, [VBPR](../../src/models/vbpr.py#L42-L48)). The registry's `supports` check alone does not prove that dependency; ItemKNNCBF's fixed score matrix is an example with no gradient path from the loss to adapted features.
+With the default interval, the first refresh is before epoch 6. Checkpoints store the active feature graph and the refresh epoch, so reloading does not change a graph that was last built several epochs earlier. Legacy checkpoints without graph state rebuild it on load if refreshes are enabled. This uses [the backbone graph hook](../WRAPPERS.md#read-or-change-backbone-inputs) without writing to its raw-feature disk cache. Use a backbone whose loss depends on live input features (for example, [VBPR](../../src/models/vbpr.py#L42-L48)). The adapter skips ItemKNNCBF because its closed-form loss cannot train a feature map.
 
 ## Configuration
 

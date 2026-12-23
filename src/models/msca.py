@@ -16,10 +16,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from common.abstract_recommender import GeneralRecommender
-from utils.utils import build_sim, build_knn_normalized_graph
+from utils.graph_ops import knn_coo
 
 
 class MSCA(GeneralRecommender):
+    feature_graph_attributes = ('image_original_adj', 'text_original_adj')
+
     def __init__(self, config, dataset):
         super(MSCA, self).__init__(config, dataset)
         
@@ -51,7 +53,7 @@ class MSCA(GeneralRecommender):
         self.norm_R, self.norm_adj = self.get_norm_adj_mat()
         # construct normalized item-item structural matrix
         if os.path.exists(struct_adj_file):
-            self.struct_original_adj = self.sparse_adj_to_device(torch.load(struct_adj_file))
+            self.struct_original_adj = self.sparse_adj_to_device(torch.load(struct_adj_file, map_location='cpu', weights_only=True))
         else:
             self.struct_original_adj = self.get_struct_adj_mat()
             torch.save(self.struct_original_adj.cpu(), struct_adj_file)
@@ -96,19 +98,17 @@ class MSCA(GeneralRecommender):
             self.knn_k, self.is_sparse, self.feature_cache_suffix()))
         if self.v_feat is not None:
             if use_cache and os.path.exists(image_adj_file):
-                image_adj = torch.load(image_adj_file)
+                image_adj = torch.load(image_adj_file, map_location='cpu', weights_only=True)
             else:
-                image_adj = build_sim(self.image_embedding.weight.detach())
-                image_adj = build_knn_normalized_graph(image_adj, topk=self.knn_k, is_sparse=self.is_sparse, norm_type='sym')
+                image_adj = knn_coo(self.image_embedding.weight, self.knn_k)
                 if use_cache:
                     torch.save(image_adj, image_adj_file)
             self.image_original_adj = self.sparse_adj_to_device(image_adj)
         if self.t_feat is not None:
             if use_cache and os.path.exists(text_adj_file):
-                text_adj = torch.load(text_adj_file)
+                text_adj = torch.load(text_adj_file, map_location='cpu', weights_only=True)
             else:
-                text_adj = build_sim(self.text_embedding.weight.detach())
-                text_adj = build_knn_normalized_graph(text_adj, topk=self.knn_k, is_sparse=self.is_sparse, norm_type='sym')
+                text_adj = knn_coo(self.text_embedding.weight, self.knn_k)
                 if use_cache:
                     torch.save(text_adj, text_adj_file)
             self.text_original_adj = self.sparse_adj_to_device(text_adj)
@@ -277,8 +277,8 @@ class MSCA(GeneralRecommender):
     
     def full_sort_predict(self, interaction):
         user = interaction[0]
-        self.restore_user_e, self.restore_item_e = self.forward()
-        u_embeddings = self.restore_user_e[user]
+        restore_user_e, restore_item_e = self.eval_embedding(self.forward)
+        u_embeddings = restore_user_e[user]
         # dot with all item embedding to accelerate
-        scores = torch.matmul(u_embeddings, self.restore_item_e.transpose(0, 1))
+        scores = torch.matmul(u_embeddings, restore_item_e.transpose(0, 1))
         return scores

@@ -42,7 +42,8 @@ field_separator: "\t"
 metrics: ["Recall", "NDCG", "Precision", "MAP"]
 topk: [5, 10, 20, 50]
 valid_metric: Recall@20
-eval_batch_size: 4096
+# Auto: up to 4096 users, with smaller score tiles on MPS for large catalogs.
+eval_batch_size: null
 
 #
 use_raw_features: False

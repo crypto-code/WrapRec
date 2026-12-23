@@ -16,10 +16,12 @@ import torch.nn.functional as F
 
 from common.abstract_recommender import GeneralRecommender
 from common.loss import BPRLoss, EmbLoss, L2Loss
-from utils.utils import build_sim, compute_normalized_laplacian
+from utils.graph_ops import knn_coo
 
 
 class FREEDOM(GeneralRecommender):
+    feature_graph_attributes = ('mm_adj',)
+
     def __init__(self, config, dataset):
         super(FREEDOM, self).__init__(config, dataset)
 
@@ -66,13 +68,13 @@ class FREEDOM(GeneralRecommender):
         mm_adj_file = os.path.join(self.cache_dir(self._dataset_path), 'mm_adj_freedomdsp_{}_{}{}.pt'.format(
             self.knn_k, int(10*self.mm_image_weight), self.feature_cache_suffix()))
         if use_cache and os.path.exists(mm_adj_file):
-            self.mm_adj = self.sparse_adj_to_device(torch.load(mm_adj_file))
+            self.mm_adj = self.sparse_adj_to_device(torch.load(mm_adj_file, map_location='cpu', weights_only=True))
         else:
             if self.v_feat is not None:
-                indices, image_adj = self.get_knn_adj_mat(self.image_embedding.weight.detach())
+                image_adj = knn_coo(self.image_embedding.weight, self.knn_k, binary=True, epsilon=1e-7)
                 self.mm_adj = image_adj
             if self.t_feat is not None:
-                indices, text_adj = self.get_knn_adj_mat(self.text_embedding.weight.detach())
+                text_adj = knn_coo(self.text_embedding.weight, self.knn_k, binary=True, epsilon=1e-7)
                 self.mm_adj = text_adj
             if self.v_feat is not None and self.t_feat is not None:
                 self.mm_adj = self.mm_image_weight * image_adj + (1.0 - self.mm_image_weight) * text_adj
@@ -81,28 +83,6 @@ class FREEDOM(GeneralRecommender):
             if use_cache:
                 torch.save(self.mm_adj.cpu(), mm_adj_file)
             self.mm_adj = self.sparse_adj_to_device(self.mm_adj)
-
-    def get_knn_adj_mat(self, mm_embeddings):
-        embs = mm_embeddings.cpu()
-        context_norm = embs.div(torch.norm(embs, p=2, dim=-1, keepdim=True))
-        sim = torch.mm(context_norm, context_norm.transpose(1, 0))
-        _, knn_ind = torch.topk(sim, self.knn_k, dim=-1)
-        adj_size = sim.size()
-        del sim
-        # construct sparse adj on CPU
-        indices0 = torch.arange(knn_ind.shape[0]).unsqueeze(1).expand(-1, self.knn_k)
-        indices = torch.stack((torch.flatten(indices0), torch.flatten(knn_ind)), 0)
-        # norm
-        return indices, self.compute_normalized_laplacian(indices, adj_size)
-
-    def compute_normalized_laplacian(self, indices, adj_size):
-        adj = torch.sparse_coo_tensor(indices, torch.ones_like(indices[0], dtype=torch.float32), adj_size)
-        row_sum = 1e-7 + torch.sparse.sum(adj, -1).to_dense()
-        r_inv_sqrt = torch.pow(row_sum, -0.5)
-        rows_inv_sqrt = r_inv_sqrt[indices[0]]
-        cols_inv_sqrt = r_inv_sqrt[indices[1]]
-        values = rows_inv_sqrt * cols_inv_sqrt
-        return torch.sparse_coo_tensor(indices, values, adj_size)
 
     def get_norm_adj_mat(self):
         # build adj matrix directly via COO (100% compatible with modern SciPy, no DOK update)
@@ -215,10 +195,9 @@ class FREEDOM(GeneralRecommender):
     def full_sort_predict(self, interaction):
         user = interaction[0]
 
-        restore_user_e, restore_item_e = self.forward(self.norm_adj)
+        restore_user_e, restore_item_e = self.eval_embedding(lambda: self.forward(self.norm_adj))
         u_embeddings = restore_user_e[user]
 
         # dot with all item embedding to accelerate
         scores = torch.matmul(u_embeddings, restore_item_e.transpose(0, 1))
         return scores
-

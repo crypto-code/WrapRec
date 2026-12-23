@@ -9,7 +9,7 @@ WrapRec is a wrapper framework for multimodal recommender backbones. It wraps an
 
 Built on [MMRec](https://github.com/enoche/MMRec).
 
-**Researcher docs:** [Quick start](docs/README.md) · [Add a wrapper](docs/CONTRIBUTING.md) · [Wrapper inputs and outputs](docs/WRAPPERS.md#contract) · [Built-in implementations](docs/wrappers/README.md)
+**Researcher docs:** [Quick start](docs/README.md) · [Devices and MPS](docs/DEVICES.md) · [Add a wrapper](docs/CONTRIBUTING.md) · [Wrapper inputs and outputs](docs/WRAPPERS.md#contract) · [Built-in implementations](docs/wrappers/README.md)
 
 The same backbone is trained on its raw features (**baseline**) versus the same backbone inside a **wrapper** that is trained together with it from scratch (**improved**). Two scripts produce two kinds of reports.
 
@@ -57,7 +57,9 @@ Test results of the 21 models on raw features (`reports/baseline.md`, `reports/b
 ## Quick start
 
 ```bash
-pip install -r requirements.txt
+python3 -m venv .venv  # Use Python 3.12 on Intel macOS.
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 
 ./run_baseline.sh                                     # raw backbones, all models x all datasets -> reports/baseline.md
 ./run_improved.sh --wrapper adapter -m VBPR -d baby   # one backbone with a feature adapter    -> reports/adapter_results.md
@@ -72,6 +74,7 @@ pip install -r requirements.txt
 - Weights are saved to `saved/baseline/` and `saved/<wrapper>/` (a stack `a+b` goes to `saved/a_b/`).
 - Paired significance tests against the baseline: `python scripts/eval_significance.py --wrapper adapter`.
 - Needs bash >= 4 (`brew install bash` on macOS).
+- Device selection defaults to CUDA -> MPS -> CPU. Pass `--device mps` to require Metal or `--device cpu` to force CPU.
 
 Both scripts also open a live dashboard (default `http://127.0.0.1:8765`, the next free port if busy) with the queue, training curves, a diagram of the model and baseline vs wrapper results. It stays up after the run until you press `q` or Ctrl-C. Use `--no-dashboard` to skip it.
 

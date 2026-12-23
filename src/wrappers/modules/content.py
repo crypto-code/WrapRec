@@ -20,9 +20,10 @@ def pca_basis(x, k):
     mu = x.mean(0, keepdim=True)
     xc = x - mu
     cov = xc.T @ xc / max(x.shape[0] - 1, 1)
-    evals, evecs = torch.linalg.eigh(cov)                       # ascending
+    # Intel MPS lacks eigh. Keep covariance/projection on-device and move only the solve.
+    evals, evecs = torch.linalg.eigh(cov.cpu() if cov.device.type == 'mps' else cov)
     kk = min(k, x.shape[1])
-    P = evecs[:, -kk:].flip(1).contiguous()
+    P = evecs[:, -kk:].flip(1).contiguous().to(x.device)
     retained = float(evals[-kk:].clamp(min=0).sum() / evals.clamp(min=0).sum().clamp(min=1e-12))
     z = xc @ P
     scale = (z.pow(2).sum(1).mean() / kk).sqrt().clamp(min=1e-12)
@@ -67,7 +68,11 @@ class ContentCode(nn.Module):
 
     def rotation(self, k):
         A = self.rot[k]
-        return torch.matrix_exp(A - A.T)
+        skew = A - A.T
+        if skew.device.type == 'mps':
+            # Both copies remain in autograd, including the matrix-exp backward on CPU.
+            return torch.matrix_exp(skew.cpu()).to(A.device)
+        return torch.matrix_exp(skew)
 
     def forward(self):
         """({modality: [N, shared] isometric code}, h [N, dim])"""

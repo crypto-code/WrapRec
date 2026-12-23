@@ -290,5 +290,6 @@ def build_knn_sparse_laplacian(context, topk, chunk_size=2048):
         torch.isinf(d_inv_sqrt), torch.zeros_like(d_inv_sqrt), d_inv_sqrt
     )
     norm_values = d_inv_sqrt[row] * values * d_inv_sqrt[col]
-    sparse_adj = torch.sparse_coo_tensor(indices, norm_values, (n, n)).coalesce()
+    coo_indices, coo_values = (indices.cpu(), norm_values.cpu()) if context.device.type == 'mps' else (indices, norm_values)
+    sparse_adj = torch.sparse_coo_tensor(coo_indices, coo_values, (n, n)).coalesce()
     return indices, norm_values, sparse_adj

@@ -74,15 +74,11 @@ class LayerGCN(GeneralRecommender):
         self.masked_adj = self.sparse_adj_to_device(torch.sparse_coo_tensor(all_indices_cpu, all_values_cpu, self.norm_adj_matrix.shape))
 
     def _normalize_adj_m(self, indices, adj_size):
-        adj = torch.sparse_coo_tensor(indices, torch.ones_like(indices[0], dtype=torch.float32), adj_size)
-        row_sum = 1e-7 + torch.sparse.sum(adj, -1).to_dense()
-        col_sum = 1e-7 + torch.sparse.sum(adj.t(), -1).to_dense()
-        r_inv_sqrt = torch.pow(row_sum, -0.5)
-        rows_inv_sqrt = r_inv_sqrt[indices[0]]
-        c_inv_sqrt = torch.pow(col_sum, -0.5)
-        cols_inv_sqrt = c_inv_sqrt[indices[1]]
-        values = rows_inv_sqrt * cols_inv_sqrt
-        return values
+        row, col = indices
+        ones = torch.ones_like(row, dtype=torch.float32)
+        row_degree = ones.new_zeros(adj_size[0]).index_add_(0, row, ones)
+        col_degree = ones.new_zeros(adj_size[1]).index_add_(0, col, ones)
+        return (row_degree[row] + 1e-7).rsqrt() * (col_degree[col] + 1e-7).rsqrt()
 
     def get_edge_info(self):
         rows = torch.from_numpy(self.interaction_matrix.row)
@@ -177,11 +173,9 @@ class LayerGCN(GeneralRecommender):
         user = interaction[0]
 
         self.forward_adj = self.norm_adj_matrix
-        restore_user_e, restore_item_e = self.forward()
+        restore_user_e, restore_item_e = self.eval_embedding(self.forward)
         u_embeddings = restore_user_e[user]
 
         # dot with all item embedding to accelerate
         scores = torch.matmul(u_embeddings, restore_item_e.transpose(0, 1))
         return scores
-
-

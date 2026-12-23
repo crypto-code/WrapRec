@@ -44,9 +44,9 @@ where $n_u$ is the visible history count and the prior includes the positive cor
 
 ## Implementation
 
-`__init__(config, dataloader, backbone)` uses the CHASE modality tables, train matrix and histories, plus a second history read capped at `cop_cap` for co-occurrence counts when `cop` is enabled. The fixed item coordinates (`prof_item`) for routing come from the PCA coordinates of the present modalities. The graph modules, fold assignments and prior are rebuilt from the available training data; [`pre_epoch_processing`](../../src/wrappers/compass.py#L172-L181) also refreshes the prior at each epoch and the load hook refreshes it after weights are loaded.
+`__init__(config, dataloader, backbone)` uses the CHASE modality tables, train matrix and histories, plus a second history read capped at `cop_cap` for co-occurrence counts when `cop` is enabled. The fixed item coordinates (`prof_item`) for routing come from the PCA coordinates of the present modalities. The graph modules, fold assignments and prior are rebuilt from the available training data. The [epoch hooks and load method](../../src/wrappers/compass.py#L178-L196) refresh the prior before training, before validation blend selection, and after weights have been loaded.
 
-[`_fold_h`](../../src/wrappers/compass.py#L126-L138) implements the multi-hop filter by applying `graphs.propagate(f, x)` once per hop and adding `lin(x)` to `out`. During training [`_by_fold`](../../src/wrappers/compass.py#L208-L217) groups batch rows by user fold for scoring and then restores their original order. In [`_compose`](../../src/wrappers/compass.py#L184-L206), `out` corresponds to $b_u$, `self.cop_beta` to $\beta$, and `keep` counts visible items:
+[`_fold_h`](../../src/wrappers/compass.py#L127-L139) implements the multi-hop filter by applying `graphs.propagate(f, x)` once per hop and adding `lin(x)` to `out`. During training [`_by_fold`](../../src/wrappers/compass.py#L223-L232) groups batch rows by user fold for scoring and then restores their original order. In [`_compose`](../../src/wrappers/compass.py#L199-L221), `out` corresponds to $b_u$, `self.cop_beta` to $\beta$, and `keep` counts visible items:
 
 ```python
 out = rowz(g, floor=self.g_floor)

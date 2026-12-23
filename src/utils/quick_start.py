@@ -11,6 +11,7 @@ from utils.dataset import RecDataset
 from utils.dataloader import TrainDataLoader, EvalDataLoader
 from utils.logger import init_logger
 from utils.configurator import Config
+from utils.device import evaluation_batch_size
 from utils.utils import init_seed, build_model, get_trainer, dict2str
 import platform
 import os
@@ -18,7 +19,7 @@ import os
 
 def quick_start(model, dataset, config_dict, save_model=True, mg=False, monitor=None):
     # merge config dict
-    config = Config(model, dataset, config_dict, mg)
+    config = config_dict if isinstance(config_dict, Config) else Config(model, dataset, config_dict, mg)
     config['monitor'] = monitor
     init_logger(config)
     logger = getLogger()
@@ -38,7 +39,8 @@ def quick_start(model, dataset, config_dict, save_model=True, mg=False, monitor=
     logger.info('\n====Testing====\n' + str(test_dataset))
 
     train_batch_size = int(config['train_batch_size'] or 2048)
-    eval_batch_size = int(config['eval_batch_size'] or 4096)
+    eval_batch_size = evaluation_batch_size(config, dataset.get_item_num())
+    config['eval_batch_size'] = eval_batch_size
 
     # wrap into dataloader
     train_data = TrainDataLoader(config, train_dataset, batch_size=train_batch_size, shuffle=True)
@@ -135,4 +137,3 @@ def quick_start(model, dataset, config_dict, save_model=True, mg=False, monitor=
         _, best_valid_result, best_test_upon_valid = hyper_ret[best_test_idx]
         best_valid_score = best_valid_result.get(val_metric, best_valid_score)
     return best_valid_score, best_valid_result, best_test_upon_valid
-

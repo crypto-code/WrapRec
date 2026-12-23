@@ -22,7 +22,7 @@ $$
 
 The constructor takes the [standard three inputs](../WRAPPERS.md#constructor-inputs). As in `fusion`, it snapshots the present modality tables and uses the sparse train matrix for the head. The matrix also supplies train-set membership for the candidate mask. `supports` requires at least one trainable backbone parameter. Check that the student's scoring call actually carries gradients and accepts the training batch; some backbones score from their cached representation.
 
-These lines of [`calculate_loss`](../../src/wrappers/distill.py#L41-L54) implement candidate selection, standardization, and the weighted loss:
+These lines of [`calculate_loss`](../../src/wrappers/distill.py#L44-L59) implement candidate selection, standardization, and the weighted loss when distillation is enabled:
 
 ```python
 cand, bad = self.head.train_set.sample_nontrain(users, self.kd_n)
@@ -34,7 +34,7 @@ ramp = min(1.0, self.steps / self.kd_warmup)
 return parts + (head_loss, self.kd_weight * ramp * kd)
 ```
 
-`sample_nontrain` returns the sampled IDs and a Boolean mask, and [`kl_distill`](../../src/wrappers/modules/common.py#L36-L47) applies that mask to both softmaxes and multiplies by $T^2$. Sampling does not read validation or test targets.
+`sample_nontrain` returns sampled `torch.long [B, kd_n]` IDs and a Boolean mask of the same shape. [`kl_distill`](../../src/wrappers/modules/common.py) applies that mask to both softmaxes and multiplies by $T^2$. Sampling does not read validation or test targets. Setting `wrapper_kd_weight=0` skips the teacher/student comparison and returns a zero KL component.
 
 | Method | Input -> output |
 | --- | --- |

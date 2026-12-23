@@ -12,7 +12,6 @@ WrapRec: a plain benchmark of multimodal recommenders, raw vs wrapped.
 
 import os
 import sys
-import json
 import argparse
 import itertools
 import traceback
@@ -24,17 +23,10 @@ SRC_DIR = os.path.join(CUR_DIR, 'src')
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from utils.quick_start import quick_start
-from utils.ui_monitor import TrainingStudioMonitor
 from utils.results_store import load_results, is_done, find_ckpt, recover_record, save_cell_record
-from wrappers import WrapperNotSupported
+from utils.device import device_label, resolve_device
 
 ALL_DATASETS = ['baby', 'sports', 'clothing', 'elec']
-
-os.environ['NUMEXPR_MAX_THREADS'] = '48'
-os.environ['PYTORCH_ENABLE_MPS_FALLBACK'] = '1'
-os.environ['PYTORCH_MPS_HIGH_WATERMARK_RATIO'] = '0.0'
-
 
 def parse_list_arg(arg_val):
     """Parses space-separated or comma-separated list of arguments."""
@@ -54,7 +46,7 @@ MULTIMODAL_MODELS = ('ItemKNNCBF VBPR GRCN MGCN MSCA MVGAE SLMRec SMORE MMGCN FR
 ALL_MODELS = ['BPR', 'LightGCN', 'LayerGCN', 'SELFCFED_LGN'] + MULTIMODAL_MODELS
 
 
-def run_significance(wrapper, model, dataset, ckpt_dir, live_dir):
+def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device):
     """Paired test of one finished wrapped cell against its baseline. It runs to completion before the queue moves
     on, so every finished cell has its verdict stored (reports/<wrapper>_significance.json, which feeds the
     dashboard) before the next cell starts training. A failing test is logged and never stops the queue."""
@@ -68,7 +60,8 @@ def run_significance(wrapper, model, dataset, ckpt_dir, live_dir):
     with log:
         try:
             subprocess.run([sys.executable, os.path.join(CUR_DIR, 'scripts', 'eval_significance.py'), '--wrapper', wrapper,
-                            '-m', model, '-d', dataset, '--checkpoint_dir', os.path.join(CUR_DIR, ckpt_dir)],
+                            '-m', model, '-d', dataset, '--checkpoint_dir', os.path.join(CUR_DIR, ckpt_dir),
+                            '--device', str(device)],
                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)
         except OSError as e:
             log.write(f'significance test of {model}/{dataset} could not start: {e}\n')
@@ -98,7 +91,8 @@ def main():
     parser.add_argument('--dropout', type=float, default=None, help='Dropout rate (e.g. 0.8)')
     parser.add_argument('--knn_k', type=int, default=None, help='k for kNN graph')
     parser.add_argument('--n_layers', type=int, default=None, help='Number of graph convolution layers')
-    parser.add_argument('--gpu_id', type=int, default=0, help='GPU device ID')
+    parser.add_argument('--gpu_id', type=int, help='CUDA ordinal within CUDA_VISIBLE_DEVICES (default: 0)')
+    parser.add_argument('--device', help='auto (CUDA > MPS > CPU), cuda[:N], mps, or cpu')
     parser.add_argument('--mg', action='store_true', default=False, help='Enable Mirror Gradient')
     parser.add_argument('--checkpoint_dir', type=str, default='saved', help='Root directory for model weights: <dir>/baseline/ for the raw backbones, <dir>/<wrapper>/ for a wrapper')
     parser.add_argument('--no_save_model', action='store_true', default=False, help='Disable saving checkpoints')
@@ -114,6 +108,11 @@ def main():
                         help='Config overrides KEY=VALUE (YAML-parsed), e.g. --cfg beta=1 n_ui_layers=2 wrapper_rank=32')
 
     args = parser.parse_args()
+
+    from utils.configurator import Config
+    from utils.quick_start import quick_start
+    from utils.ui_monitor import TrainingStudioMonitor
+    from wrappers import WrapperNotSupported
 
     wrapper = (args.wrapper or '').strip().lower() or None
     if wrapper:
@@ -140,18 +139,8 @@ def main():
     # feature_mode / checkpoint tag / report name: 'raw' for baselines, else the wrapper spec
     mode_tag = wrapper or 'raw'
 
-    # Initialize Terminal Studio Monitor
-    live = None
-    if args.live or os.environ.get('CRAFT_LIVE_DIR'):  # feed the web dashboard (run_*.sh start it)
-        from utils.live_state import LiveState
-        live = LiveState(wrapper or 'raw', queue)
-    monitor = TrainingStudioMonitor(queue_jobs=queue, feature_mode=mode_tag, live=live)
-    if live:
-        live.s['device'] = monitor.device_name
-
     # Base configuration dictionary
     base_config = {
-        'gpu_id': args.gpu_id,
         'epochs': args.epochs,
         'stopping_step': args.stopping_step,
         'train_batch_size': args.batch_size,
@@ -186,10 +175,27 @@ def main():
                 pass
         base_config[k] = v
 
+    if args.device is not None:
+        base_config['device'] = args.device
+    if args.gpu_id is not None:
+        base_config['gpu_id'] = args.gpu_id
+
     if args.text_feature_file is not None:
         base_config['text_feature_file'] = args.text_feature_file
     if args.vision_feature_file is not None:
         base_config['vision_feature_file'] = args.vision_feature_file
+
+    try:
+        device = resolve_device(base_config.get('device'), use_gpu=base_config.get('use_gpu', True),
+                                gpu_id=base_config.get('gpu_id', 0))
+    except ValueError as exc:
+        parser.error(str(exc))
+    live = None
+    if args.live or os.environ.get('CRAFT_LIVE_DIR'):
+        from utils.live_state import LiveState
+        live = LiveState(wrapper or 'raw', queue, device_name=device_label(device))
+    monitor = TrainingStudioMonitor(queue_jobs=queue, feature_mode=mode_tag,
+                                    device_name=device_label(device), live=live)
 
     # Reports are rewritten after every job, so an interrupted queue keeps its finished records
     report_name = 'baseline.md' if mode_tag == 'raw' else f"{mode_tag.replace('+', '_')}_results.md"
@@ -204,25 +210,6 @@ def main():
     # Sequential Queue Execution
     failed_jobs = []
     for dataset_name, model_name in queue:
-        hist_rec = stored.get((dataset_name.lower(), model_name.lower()))
-        if not is_done(hist_rec) and not args.force_retrain:
-            # reports/ may have been lost or cleaned: a cell whose run finished is still recognised from its checkpoint folder
-            hist_rec = recover_record(os.path.join(CUR_DIR, args.checkpoint_dir), model_name, dataset_name, mode_tag) or hist_rec
-        is_completed = is_done(hist_rec)
-
-        if is_completed and not args.force_retrain:
-            src = {'json': 'results json', 'history': 'benchmark_history.json', 'report': 'report table', 'checkpoint folder': 'checkpoint folder', 'checkpoint': 'checkpoint (no results file)'}.get(hist_rec.get('_source'), 'stored')
-            monitor.console.print(f"\n[bold green]⏭ Skipping {model_name} on {dataset_name} ({mode_tag}): result already stored ({src}); --force_retrain to redo.[/bold green]")
-            monitor.render_single_job_result(hist_rec)
-            monitor.results_ledger.append(hist_rec)
-            if live:
-                live.cached(hist_rec)
-                if wrapper:  # already-finished wrapped cell: make sure its paired test is stored (a no-op when current)
-                    run_significance(wrapper, model_name, dataset_name, args.checkpoint_dir, live.dir)
-            continue
-
-        monitor.start_job(dataset=dataset_name, model=model_name, total_epochs=args.epochs,
-                          feature_mode=mode_tag)
         cfg_dict = dict(base_config)
 
         # Set model specific defaults if not overridden
@@ -248,10 +235,37 @@ def main():
                 cfg_dict['n_layers'] = [1]
 
         try:
+            config = Config(model_name, dataset_name, cfg_dict, args.mg)
+        except ValueError as exc:
+            parser.error(str(exc))
+        device = config['device']
+        ckpt_dir = os.path.abspath(os.path.join(CUR_DIR, config['checkpoint_dir'] or 'saved'))
+        config['checkpoint_dir'] = ckpt_dir
+        monitor.device_name = device_label(device)
+        if live:
+            live.s['device'] = monitor.device_name
+
+        hist_rec = stored.get((dataset_name.lower(), model_name.lower()))
+        if not is_done(hist_rec) and not args.force_retrain:
+            hist_rec = recover_record(ckpt_dir, model_name, dataset_name, mode_tag) or hist_rec
+        if is_done(hist_rec) and not args.force_retrain:
+            src = {'json': 'results json', 'history': 'benchmark_history.json', 'report': 'report table', 'checkpoint folder': 'checkpoint folder', 'checkpoint': 'checkpoint (no results file)'}.get(hist_rec.get('_source'), 'stored')
+            monitor.console.print(f"\n[bold green]⏭ Skipping {model_name} on {dataset_name} ({mode_tag}): result already stored ({src}); --force_retrain to redo.[/bold green]")
+            monitor.render_single_job_result(hist_rec)
+            monitor.results_ledger.append(hist_rec)
+            if live:
+                live.cached(hist_rec)
+                if wrapper:
+                    run_significance(wrapper, model_name, dataset_name, ckpt_dir, live.dir, device)
+            continue
+
+        monitor.start_job(dataset=dataset_name, model=model_name, total_epochs=config['epochs'],
+                          feature_mode=mode_tag)
+        try:
             quick_start(
                 model=model_name,
                 dataset=dataset_name,
-                config_dict=cfg_dict,
+                config_dict=config,
                 save_model=not args.no_save_model,
                 mg=args.mg,
                 monitor=monitor
@@ -273,10 +287,10 @@ def main():
             monitor.export_html_markdown_report(report_paths)
             rec = monitor.results_ledger[-1] if monitor.results_ledger else {}
             if rec.get('model') == model_name and rec.get('dataset') == dataset_name and is_done(rec):
-                save_cell_record(os.path.join(CUR_DIR, args.checkpoint_dir), rec)   # survives a cleaned reports/ folder
+                save_cell_record(ckpt_dir, rec)   # survives a cleaned reports/ folder
             if live and wrapper and rec.get('model') == model_name and rec.get('dataset') == dataset_name \
                     and rec.get('status') in ('✓ CONVERGED', '✓ COMPLETED'):
-                run_significance(wrapper, model_name, dataset_name, args.checkpoint_dir, live.dir)
+                run_significance(wrapper, model_name, dataset_name, ckpt_dir, live.dir, device)
 
     # Render Final Rich Summary Table
     monitor.render_final_summary()

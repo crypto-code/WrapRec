@@ -24,7 +24,7 @@ where $z$ is [catalog-wide row standardization](README.md#notation). With $\gamm
 
 ## Implementation
 
-[`HeadWrapper.__init__`](../../src/wrappers/fusion.py#L13-L17) takes `config`, `dataloader`, and `backbone`, builds [`ContentHead`](../../src/wrappers/content_head.py) from at least one present `backbone.modal_features` table, and uses `dataloader.inter_matrix(form='coo')` for the train history and user degrees. This head is also used by [distill](distill.md). Its [`bpr_loss`](../../src/wrappers/content_head.py#L50-L61) implements the leave-one-out pair:
+[`HeadWrapper.__init__`](../../src/wrappers/fusion.py#L21-L25) takes `config`, `dataloader`, and `backbone`, builds [`ContentHead`](../../src/wrappers/content_head.py) from at least one present `backbone.modal_features` table, and uses `dataloader.inter_matrix(form='coo')` for the train history and user degrees. This head is also used by [distill](distill.md). Its `_hist_sum` produces a `[U, head_dim]` table using edge-list aggregation on MPS. The `bpr_loss` method implements the leave-one-out pair:
 
 ```python
 S = self._hist_sum(C)[users]
@@ -35,7 +35,7 @@ s_pos = (U * Cn[pos]).sum(1) / self.tau
 s_neg = (U * Cn[neg]).sum(1) / self.tau
 ```
 
-The wrapper's [`calculate_loss`](../../src/wrappers/fusion.py#L41-L44) appends `self.head_loss(interaction)` to the backbone loss parts. The score equation is implemented directly:
+The wrapper's [`calculate_loss`](../../src/wrappers/fusion.py#L49-L52) appends `self.head_loss(interaction)` to the backbone loss parts. The score equation is implemented directly:
 
 ```python
 def full_sort_predict(self, interaction):
@@ -45,7 +45,7 @@ def full_sort_predict(self, interaction):
 
 | Method | Input -> output |
 | --- | --- |
-| `calculate_loss` | Training triplets `(users, pos, neg)` as the first three rows -> a tuple with backbone losses and one scalar head loss. The implementation indexes `interaction[2]`; BM3's no-negative batches are incompatible. |
+| `calculate_loss` | Training triplets `(users, pos, neg)` as the first three rows -> a tuple with backbone losses and one scalar head loss. The compatibility check skips no-negative backbones such as BM3. |
 | `forward` | A batch with user IDs in row `0`, as in evaluation -> `(backbone_scores, head_scores)`, each `[B, N]`. |
 | `full_sort_predict` | `[users, train_mask]` -> blended `[B, N]` scores. |
 

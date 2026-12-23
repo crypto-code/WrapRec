@@ -9,11 +9,14 @@
 # ==============================================================================
 
 # Core Deep Learning & Graph Neural Networks
-torch>=2.0.0
+torch>=2.0.0,<2.3; sys_platform == "darwin" and platform_machine == "x86_64"
+torch>=2.0.0; sys_platform != "darwin" or platform_machine != "x86_64"
 torch-geometric>=2.3.0
 
 # Scientific Computing & Data Processing
-numpy>=1.22.0
+# Intel macOS PyTorch wheels use the NumPy 1.x ABI (torch.from_numpy is required).
+numpy>=1.22.0,<2; sys_platform == "darwin" and platform_machine == "x86_64"
+numpy>=1.22.0; sys_platform != "darwin" or platform_machine != "x86_64"
 scipy>=1.8.0
 pandas>=1.4.0
 scikit-learn>=1.0.0
@@ -22,4 +25,3 @@ scikit-learn>=1.0.0
 pyyaml>=6.0
 rich>=13.0.0
 tqdm>=4.64.0
-

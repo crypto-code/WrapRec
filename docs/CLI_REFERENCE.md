@@ -22,7 +22,8 @@ For `main.py`, pass separate arguments or comma-separated lists (`-m MGCN FREEDO
 | `-s`, `--stopping_step` | Validation stopping patience (launcher default `15`, with per-cell overrides). |
 | `-b`, `--batch_size` | Training batch size (default `2048`). Set `eval_batch_size` with `--cfg` for evaluation. |
 | `--lr` | Base learning rate (default `0.001`, with per-cell overrides). |
-| `--gpu_id` / `--cfg use_gpu=false` | Select the CUDA device ID, or force CPU. With `use_gpu=true`, device selection prefers CUDA, then MPS, then CPU. |
+| `--device auto\|cuda\|cuda:N\|mps\|cpu` | Override device selection. `auto` prefers CUDA, then MPS, then CPU. An unavailable explicit backend is an error. See [devices and memory](DEVICES.md). |
+| `--gpu_id` / `--cfg use_gpu=false` | Choose the CUDA ordinal for `auto`/`cuda`, or force CPU with the legacy setting when `--device` is omitted. |
 | `--cfg KEY=VALUE ...` | Set config values, parsed as YAML (booleans, numbers, lists, etc.). Wrapper methods use `wrapper_<key>` for their own settings. Quote an override containing spaces or a list. |
 | `--checkpoint_dir DIR` | Use a different checkpoint root (default `saved`). The results lookup still checks `reports/`. |
 | `--report_file FILE` | Write an extra Markdown report. The mode's default report and JSON are still written. |
@@ -37,9 +38,9 @@ Run with smaller evaluation batches if a full `[B, N]` score tensor is too large
 
 ```bash
 ./run_improved.sh --wrapper adapter -m VBPR -d baby --no-dashboard \
-  --cfg use_gpu=false eval_batch_size=256 wrapper_rank=32
+  --device mps --cfg eval_batch_size=64 wrapper_rank=32
 ```
 
-By default the loader uses `data/<dataset>/` relative to the checkout. Override the parent with `--cfg data_path=/path/to/data/`, including the trailing separator because the loader appends the dataset name. Use the Python entry point for a baseline whose data or output path contains spaces, since the baseline shell launcher splits extra arguments. See the [dataset file format](DATA_PIPELINE.md#interactions-and-splits).
+By default the loader uses `data/<dataset>/` relative to the checkout. Override the parent with `--cfg 'data_path=/path/to/my data/'`, including the trailing separator because the loader appends the dataset name. See the [dataset file format](DATA_PIPELINE.md#interactions-and-splits).
 
 For a reproducible comparison, record the commit, feature files and item mapping, the seed, per-cell flags, `--cfg` overrides, and device. Save these with each arm before reusing its mode name for an ablation.

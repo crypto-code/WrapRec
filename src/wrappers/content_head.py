@@ -11,6 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .modules.common import TrainSet
+from utils.graph_ops import edge_mm
 
 
 class ContentHead(nn.Module):
@@ -38,6 +39,8 @@ class ContentHead(nn.Module):
         return self.norm(self.proj(x))
 
     def _hist_sum(self, C):
+        if C.device.type == 'mps':
+            return edge_mm(self.R_idx, self.R_val, C, self.n_users)
         R = torch.sparse_coo_tensor(self.R_idx, self.R_val, (self.n_users, self.n_items))
         return torch.sparse.mm(R, C)
 

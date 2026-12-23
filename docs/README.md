@@ -12,7 +12,7 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-The shell launchers require Bash 4+. On macOS, install a recent Bash (for example, `brew install bash`) and make sure `bash --version` finds it on `PATH`. For CUDA, use the [PyTorch installation selector](https://pytorch.org/get-started/locally/) to install a build for your driver before installing the requirements. If an older PyTorch wheel reports that NumPy is unavailable under NumPy 2, install `numpy<2` in that environment.
+The shell launchers require Bash 4+. On macOS, install a recent Bash (for example, `brew install bash`) and make sure `bash --version` finds it on `PATH`. On an Intel Mac, use Python 3.12 to create the environment; the requirements select NumPy 1.x for the available PyTorch wheel. For CUDA, use the [PyTorch installation selector](https://pytorch.org/get-started/locally/) to install a build for your driver before installing the requirements. [Device selection](DEVICES.md) defaults to CUDA -> MPS -> CPU.
 
 ## First benchmark
 
@@ -20,7 +20,7 @@ Place `baby.inter` in `data/baby/` (see [dataset setup](DATA_PIPELINE.md#prepare
 
 ```bash
 ./run_improved.sh --wrapper trivial -m BPR -d baby -e 1 --no-dashboard \
-  --cfg use_gpu=false eval_batch_size=256
+  --device cpu --cfg eval_batch_size=256
 ```
 
 Read `reports/trivial_results.md` for the finished cell (one model/dataset pair). This is a pipeline check. For a parity comparison, run [both arms](BASELINES.md#compare-the-same-cell) with the same seed and training settings. If a cell already has results, the launcher can reuse them; see [repeat or resume a run](RESULTS.md#repeat-or-resume-a-run).
@@ -44,4 +44,5 @@ The launcher uses the baseline's per-cell backbone settings and opens a [live da
 | Prepare data, align features, or inspect batch shapes | [Data pipeline](DATA_PIPELINE.md) |
 | Choose a backbone or set up a matched comparison | [Baselines](BASELINES.md) |
 | Configure a run, device, or stack | [CLI reference](CLI_REFERENCE.md) |
+| Run on an Intel Mac, tune memory, or verify MPS support | [Devices and memory](DEVICES.md) |
 | Find checkpoints, compare metrics, or open the dashboard | [Results](RESULTS.md) |
