@@ -1,0 +1,1136 @@
+{
+ "baby/BM3|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "BM3",
+   "params": 33570688
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 36926301
+ },
+ "baby/BM3|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "BM3",
+   "params": 33570688
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "CHASE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 36647770
+ },
+ "baby/DRAGON|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "DRAGON",
+   "params": 35609534
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 38965147
+ },
+ "baby/DRAGON|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "DRAGON",
+   "params": 35609534
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 38686616
+ },
+ "baby/DualGNN|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "DualGNN",
+   "params": 3742782
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 7098395
+ },
+ "baby/DualGNN|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "DualGNN",
+   "params": 3742782
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 6819864
+ },
+ "baby/FREEDOM|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "FREEDOM",
+   "params": 33566528
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 36922141
+ },
+ "baby/FREEDOM|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "FREEDOM",
+   "params": 33566528
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 36643610
+ },
+ "baby/GRCN|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "GRCN",
+   "params": 4524478
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 7880091
+ },
+ "baby/GRCN|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "GRCN",
+   "params": 4524478
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 7601560
+ },
+ "baby/ItemKNNCBF|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "ItemKNNCBF",
+   "params": 2
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 3355615
+ },
+ "baby/ItemKNNCBF|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "ItemKNNCBF",
+   "params": 2
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 3077084
+ },
+ "baby/LATTICE|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "LATTICE",
+   "params": 33566530
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "CHASE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 36643612
+ },
+ "baby/LGMRec|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "LGMRec",
+   "params": 33584320
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 36939933
+ },
+ "baby/LGMRec|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "LGMRec",
+   "params": 33584320
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 36661402
+ },
+ "baby/MGCN|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "MGCN",
+   "params": 33587392
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 36943005
+ },
+ "baby/MGCN|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "MGCN",
+   "params": 33587392
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 36664474
+ },
+ "baby/MMGCF|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "MMGCF",
+   "params": 33566528
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 36643610
+ },
+ "baby/MMGCN|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "MMGCN",
+   "params": 1418240
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 4773853
+ },
+ "baby/MMGCN|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "MMGCN",
+   "params": 1418240
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 4495322
+ },
+ "baby/MSCA|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "MSCA",
+   "params": 33579072
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 36934685
+ },
+ "baby/MSCA|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "MSCA",
+   "params": 33579072
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 36656154
+ },
+ "baby/MVGAE|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "MVGAE",
+   "params": 756352
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 4111965
+ },
+ "baby/MVGAE|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "MVGAE",
+   "params": 756352
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 3833434
+ },
+ "baby/PGL|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "PGL",
+   "params": 34359808
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 37715421
+ },
+ "baby/PGL|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "PGL",
+   "params": 34359808
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 37436890
+ },
+ "baby/SLMRec|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "SLMRec",
+   "params": 2028032
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 5383645
+ },
+ "baby/SLMRec|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "SLMRec",
+   "params": 2028032
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 5105114
+ },
+ "baby/SMORE|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "SMORE",
+   "params": 33608198
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 36963811
+ },
+ "baby/SMORE|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "SMORE",
+   "params": 33608198
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj"
+    ],
+    "name": "muse",
+    "params": 3077082,
+    "side": "both"
+   }
+  ],
+  "total_params": 36685280
+ },
+ "baby/VBPR|compass": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "VBPR",
+   "params": 3226944
+  },
+  "levels": [
+   {
+    "cls": "CompassWrapper",
+    "doc": "Content scorer with co-purchase-aware item codes, top-k archetype conditioning and evidence-gated shrinkage.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "graphs",
+     "cop_w",
+     "router"
+    ],
+    "name": "compass",
+    "params": 3355613,
+    "side": "output"
+   }
+  ],
+  "total_params": 6582557
+ },
+ "baby/VBPR|muse": {
+  "backbone": {
+   "features": {
+    "t": [
+     7050,
+     384
+    ],
+    "v": [
+     7050,
+     4096
+    ]
+   },
+   "name": "ParametrizedVBPR",
+   "params": 3226944
+  },
+  "levels": [
+   {
+    "cls": "MuseWrapper",
+    "doc": "WEAVE plus score distillation of the content scorer into the backbone on non-training items.",
+    "modules": [
+     "content",
+     "gate",
+     "cluster",
+     "feat_pred",
+     "train_set",
+     "user_proj",
+     "bank"
+    ],
+    "name": "muse",
+    "params": 3105946,
+    "side": "both"
+   }
+  ],
+  "total_params": 6332890
+ }
+}
