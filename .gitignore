@@ -244,6 +244,7 @@ saved_ablation_*/
 recommend_topk/
 log/
 *.log
+/reports/
 
 # PyCharm / IDE settings
 .idea/
