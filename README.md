@@ -4,6 +4,8 @@ WrapRec is a wrapper framework for multimodal recommender backbones. It wraps an
 
 Built on [MMRec](https://github.com/enoche/MMRec).
 
+**Researcher docs:** [Quick start](docs/README.md) · [Add a wrapper](docs/CONTRIBUTING.md) · [Wrapper inputs and outputs](docs/WRAPPERS.md#contract) · [Built-in implementations](docs/wrappers/README.md)
+
 The same backbone is trained on its raw features (**baseline**) versus the same backbone inside a **wrapper** that is trained together with it from scratch (**improved**). Two scripts produce two kinds of reports.
 
 ## Data and models
@@ -17,7 +19,7 @@ Four Amazon 5-core datasets, with the benchmark's fixed train/validation/test sp
 | Clothing | 39,387 | 23,033 | 278,677 | 99.9693% |
 | Elec | 192,403 | 63,001 | 1,689,188 | 99.9861% |
 
-The experiment registry has 21 models: 17 that read item features (ItemKNNCBF, VBPR, GRCN, MGCN, MSCA, MVGAE, SLMRec, SMORE, MMGCN, FREEDOM, PGL, DualGNN, BM3, LGMRec, DRAGON, MMGCF, LATTICE) are the wrapper sweep, and 4 ID-only baselines (BPR, LightGCN, LayerGCN, SELFCFED_LGN) are baselines only.
+The experiment registry has 21 models: 17 feature-using backbones (ItemKNNCBF, VBPR, GRCN, MGCN, MSCA, MVGAE, SLMRec, SMORE, MMGCN, FREEDOM, PGL, DualGNN, BM3, LGMRec, DRAGON, MMGCF, LATTICE) make up the multimodal suite, and 4 ID-only models (BPR, LightGCN, LayerGCN, SELFCFED_LGN) serve as controls. See [backbone selection](docs/BASELINES.md#choose-a-backbone) for how their inputs differ.
 
 ## Baseline results (Recall@20 / NDCG@20)
 
@@ -53,7 +55,7 @@ Test results of the 21 models on raw features (`reports/baseline.md`, `reports/b
 pip install -r requirements.txt
 
 ./run_baseline.sh                                     # raw backbones, all models x all datasets -> reports/baseline.md
-./run_improved.sh --wrapper adapter                   # every backbone inside a wrapper         -> reports/adapter_results.md
+./run_improved.sh --wrapper adapter -m VBPR -d baby   # one backbone with a feature adapter    -> reports/adapter_results.md
 ./run_improved.sh --wrapper trivial -m VBPR -d baby   # one model, one dataset (parity check: equals the baseline)
 ./run_improved.sh --wrapper adapter+distill -m "MGCN FREEDOM" -d baby   # stacked wrappers, inner first
 ./run_improved.sh --wrapper compass -m multimodal     # the 17 feature-reading backbones x all datasets (chase / muse work the same way)
@@ -70,47 +72,30 @@ Both scripts also open a live dashboard (default `http://127.0.0.1:8765`, the ne
 
 ## Wrappers
 
-A wrapper is a `GeneralRecommender` that holds another one (`self.backbone`) and controls its loss and prediction, so any backbone works unchanged and wrappers can be stacked (`--wrapper a+b`).
+A wrapper is a `GeneralRecommender` that holds another one (`self.backbone`) and controls its loss and prediction. Compatible wrappers can be stacked (`--wrapper a+b`).
 
 `./run_improved.sh --help` lists the registered wrappers. There are eight:
 
 | Wrapper | Acts on | Stackable | What it does |
 | :--- | :--- | :---: | :--- |
-| `trivial` | nothing | yes | calls the backbone as is (parity control: must equal the baseline) |
-| `adapter` | input | yes | low-rank residual adapter on the item features; kNN graphs follow the adapted features |
-| `fusion` | output | yes | fuses backbone scores with a content-head score |
-| `distill` | training | yes | content head as a teacher for the backbone; the deployed score is the backbone's |
-| `roar` | both | no | history-based pseudo-user with a residual scorer and its own loss (`src/wrappers/roar.py`) |
-| `chase` | output (both with the optional user path) | no | CHASE (Content-History Auxiliary Scorer, Evaluation-gated): untouched backbone plus a content-only Mamba scorer over the user's history, ranked as `z(backbone) + c * z(scorer)` with `c` chosen on validation (`c=0` is the baseline); optional user path for weak ID backbones (`src/wrappers/chase.py`) |
-| `muse` | both | no | MUSE: `chase` plus distillation of the scorer into the backbone on non-training items (`wrapper_kd_weight=0` gives `chase`; `src/wrappers/muse.py`) |
-| `compass` | output (both if `kd_weight>0`) | no | COMPASS: the `chase`/`muse` scorer made co-purchase-aware (cross-fitted train-only item graph filtering the item codes, plus a direct evidence channel), conditioned on user archetypes (top-k routed over an over-provisioned bank, with an archetype prior and experts) and gated by evidence-based shrinkage `a = n/(n+kappa)`; the backbone is trained as in the baseline unless `kd_weight>0` (`src/wrappers/compass.py`, `src/wrappers/modules/copurchase.py`, `src/wrappers/modules/archetypes.py`) |
+| [`trivial`](docs/wrappers/trivial.md) | nothing | yes | delegates to the backbone for parity checks |
+| [`adapter`](docs/wrappers/adapter.md) | input | yes | low-rank residual adapter on item features, with refreshes for supported feature graphs |
+| [`fusion`](docs/wrappers/fusion.md) | output | yes | fuses backbone and content-head scores |
+| [`distill`](docs/wrappers/distill.md) | training | yes | trains the backbone to match the content head and serves the backbone's scores |
+| [`roar`](docs/wrappers/roar.md) | both | no | combines feature injection, a history-based pseudo-user, and a residual scorer |
+| [`chase`](docs/wrappers/chase.md) | output (both with the optional user path) | no | blends backbone and content-history scores with a coefficient chosen on validation |
+| [`muse`](docs/wrappers/muse.md) | both | no | adds scorer-to-backbone distillation to CHASE on non-training candidates |
+| [`compass`](docs/wrappers/compass.md) | output (both if `kd_weight>0`) | no | adds cross-fitted co-purchase graphs, archetype conditioning, and evidence-based shrinkage to the content scorer |
 
 Notes on the content-scorer wrappers (`chase`, `muse`, `compass`):
 
-- They need at least one modality feature tensor, cannot be stacked, and keep `c = 0` (the plain backbone) among the candidate blend weights, so a cell can fall back to the baseline.
+- They need at least one modality feature tensor, cannot be stacked, and keep `c = 0` among the candidate blend weights so a cell can use the wrapped backbone's scores alone.
 - Options are `--cfg wrapper_<key>=VALUE`; each wrapper's docstring lists its keys. For COMPASS the main switches are `cop` (co-purchase), `route` (archetypes), `prior`, `rank`, `archetypes`, `top_k` and `kd_weight`; `cop=0 route=0` reduces it to the plain scorer.
 - Backbones trained without negative sampling (BM3) get one random negative per user in the scorer's loss.
-- Theory documents (one level above this folder): `scratchpad.md` (MUSE and the scorer now called CHASE, still titled WEAVE there) and `scratchpad_compass.md` (COMPASS).
+- Formulations and code walkthroughs: [CHASE](docs/wrappers/chase.md), [MUSE](docs/wrappers/muse.md), and [COMPASS](docs/wrappers/compass.md).
 - `python scripts/eval_significance.py --wrapper compass --vs muse` pairs two wrappers instead of a wrapper against the baseline.
 
-**Add a wrapper** by dropping one file into `src/wrappers/`:
-
-```python
-from wrappers import register_wrapper
-from wrappers.base import GeneralRecommenderWrapper
-
-@register_wrapper("mine")
-class Mine(GeneralRecommenderWrapper):
-    def __init__(self, config, dataloader, backbone):
-        super().__init__(config, dataloader, backbone)
-        self.head = nn.Linear(...)                 # create parameters here
-    def calculate_loss(self, interaction):         # scalar tensor, or a tuple
-        return self.backbone.calculate_loss(interaction) + ...
-    def full_sort_predict(self, interaction):      # [batch, n_items] scores
-        return self.backbone.full_sort_predict(interaction)
-```
-
-It is picked up automatically: `./run_improved.sh --wrapper mine`.
+To add your own wrapper, follow the [runnable tutorial](docs/CONTRIBUTING.md) and check the [method and tensor contracts](docs/WRAPPERS.md#contract).
 
 ## Repository layout
 
@@ -118,6 +103,7 @@ It is picked up automatically: `./run_improved.sh --wrapper mine`.
 main.py              entry point (baseline, or --wrapper NAME)
 run_baseline.sh      raw backbones + per-cell hyper-parameters
 run_improved.sh      wrapped backbones
+docs/                guides for running and writing wrappers
 scripts/             significance tests, live dashboard
 src/wrappers/        wrapper base class and the wrappers
 src/models/          backbones

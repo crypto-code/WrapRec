@@ -1,0 +1,45 @@
+# Command-line reference
+
+Run from the checkout root after [installation](README.md#install). `./run_baseline.sh --help`, `./run_improved.sh --help`, and `python main.py --help` list their flags. The improved launcher's help also lists discovered wrappers.
+
+## Select models and datasets
+
+| Entry point | Selection |
+| --- | --- |
+| `./run_baseline.sh` | Train raw backbones with the per-cell flags in `run_baseline.sh`. |
+| `./run_improved.sh --wrapper NAME` | Use the same per-cell flags with a wrapper. `--wrapper a+b` builds `B(A(backbone))`; see [stacking](WRAPPERS.md#stack-wrappers). |
+| `python main.py` | Use the Python entry point directly, optionally with `--wrapper NAME`. It defaults to `FREEDOM` on `sports`; it does not fetch the shell script's per-cell flags. |
+
+The shell launchers take a single quoted list for `-m` and `-d`, for example `-m "MGCN FREEDOM" -d "baby sports"`. They default to all four datasets and all 21 backbones. Use `-m multimodal` or `--all-multimodal` for the feature-using subset, and `-m cf` or `--all-cf` for ID-only comparators.
+
+For `main.py`, pass separate arguments or comma-separated lists (`-m MGCN FREEDOM -d baby,sports`). `-m all` expands to the 21 backbones for raw runs or the 17 multimodal backbones with `--wrapper`. Use explicit lowercase dataset IDs from the [data guide](DATA_PIPELINE.md#prepare-a-dataset).
+
+## Training and output options
+
+| Option | Effect |
+| --- | --- |
+| `-e`, `--epochs` | Maximum epochs (default `1000`). Raw or pass-through ItemKNNCBF is configured for one epoch. |
+| `-s`, `--stopping_step` | Validation stopping patience (launcher default `15`, with per-cell overrides). |
+| `-b`, `--batch_size` | Training batch size (default `2048`). Set `eval_batch_size` with `--cfg` for evaluation. |
+| `--lr` | Base learning rate (default `0.001`, with per-cell overrides). |
+| `--gpu_id` / `--cfg use_gpu=false` | Select the CUDA device ID, or force CPU. With `use_gpu=true`, device selection prefers CUDA, then MPS, then CPU. |
+| `--cfg KEY=VALUE ...` | Set config values, parsed as YAML (booleans, numbers, lists, etc.). Wrapper methods use `wrapper_<key>` for their own settings. Quote an override containing spaces or a list. |
+| `--checkpoint_dir DIR` | Use a different checkpoint root (default `saved`). The results lookup still checks `reports/`. |
+| `--report_file FILE` | Write an extra Markdown report. The mode's default report and JSON are still written. |
+| `--force_retrain` / `--no_save_latest` | Start from scratch despite saved outputs, or disable writing new mid-run resume checkpoints. See [repeat or resume](RESULTS.md#repeat-or-resume-a-run). |
+| `--no-dashboard` / `--dashboard-port PORT` | Shell-only: disable the live web view, or choose the first port to try (default `8765`). |
+
+## Configuration
+
+The resolved config loads [`src/configs/overall.yaml`](../src/configs/overall.yaml), then the dataset and model YAMLs, then `mg.yaml` if `--mg` is used, followed by launcher or Python overrides. The shell launchers apply cell-specific flags after common training flags. User `--cfg` overrides can set the resulting keys, for example `--cfg learning_rate=0.0005 seed=999 wrapper_rank=32`. Wrapper defaults live in the wrapper Python code; each [implementation guide](wrappers/README.md) lists its settings. With the default grid-search setting, the runner takes the first value of a list-valued hyperparameter.
+
+Run with smaller evaluation batches if a full `[B, N]` score tensor is too large:
+
+```bash
+./run_improved.sh --wrapper adapter -m VBPR -d baby --no-dashboard \
+  --cfg use_gpu=false eval_batch_size=256 wrapper_rank=32
+```
+
+By default the loader uses `data/<dataset>/` relative to the checkout. Override the parent with `--cfg data_path=/path/to/data/`, including the trailing separator because the loader appends the dataset name. Use the Python entry point for a baseline whose data or output path contains spaces, since the baseline shell launcher splits extra arguments. See the [dataset file format](DATA_PIPELINE.md#interactions-and-splits).
+
+For a reproducible comparison, record the commit, feature files and item mapping, the seed, per-cell flags, `--cfg` overrides, and device. Save these with each arm before reusing its mode name for an ablation.
