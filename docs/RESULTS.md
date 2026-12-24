@@ -26,14 +26,16 @@ The defaults are Recall, NDCG, Precision, and MAP at `K = 5, 10, 20, 50`, averag
 
 ## Paired significance
 
-Paired evaluation needs both best checkpoints and their original data and wrapper code. Train a raw checkpoint if only the shipped baseline metric is present. Run from the checkout root:
+Paired evaluation needs both best checkpoints, matching prepared data, and the wrapper code. Train a raw checkpoint if only the shipped baseline metric is present. The evaluator loads datasets from this checkout's `data/` directory by default, regardless of the paths stored in the checkpoints:
 
 ```bash
 python scripts/eval_significance.py --wrapper adapter -m VBPR -d baby
 python scripts/eval_significance.py --wrapper muse --vs chase -m VBPR -d baby
 ```
 
-Use canonical model capitalization to match checkpoint filenames, pass `--checkpoint_dir` if you used a custom root, and select `--device mps` or `--device cpu` to override automatic device selection. The [script](../scripts/eval_significance.py) reloads both arms, stores per-user scores and top-50 lists under `saved/per_user/`, and checks that they evaluate the same users in the same order. Cache reuse checks the checkpoint identity and scoring device. Use `--force` to recompute cached scores and tests. Choose `--split valid` explicitly if you need validation rather than the default test comparison.
+For data outside the checkout, pass `--data-dir` with the directory **containing** `baby/`, `sports/`, and other dataset folders. The two checkpoints can be copied from other machines without editing their saved paths. Automatic significance scoring uses the current run's data directory. Use the same interactions, splits, ID mapping, and features used for training.
+
+Use canonical model capitalization to match checkpoint filenames, pass `--checkpoint_dir` if you used a custom root, and select `--device mps` or `--device cpu` to override automatic device selection. The [script](../scripts/eval_significance.py) reloads both arms, stores per-user scores and top-50 lists under `saved/per_user/`, and checks that they evaluate the same users in the same order. Cache reuse checks the checkpoint identity, data directory, and scoring device. Use `--force` to recompute cached scores and tests. Choose `--split valid` explicitly if you need validation rather than the default test comparison.
 
 Results go to `reports/<wrapper>_significance.{md,json}` (or `reports/<wrapper>_vs_<other>_significance.*`). The paired table reports a two-sided Wilcoxon test for Recall@20 and NDCG@20, Holm-adjusted across the stored cells per metric, and a paired bootstrap interval for relative gain. These tests pair users within the checkpoints being compared. Keep the data split, item mapping, and evaluation users aligned, and repeat across matched seeds separately to measure run-to-run variation.
 

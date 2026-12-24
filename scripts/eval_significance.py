@@ -4,8 +4,8 @@
 WrapRec: paired significance of a wrapper against the baseline.
 
 For every (model, dataset) cell with both checkpoints `saved/baseline/<M>-<ds>-raw-best.pth` and
-`saved/<wrapper>/<M>-<ds>-<wrapper>-best.pth`, each is reloaded with the exact config stored in it and scored once
-(per-user Recall/NDCG@{10,20,50} cached in saved/per_user/, refreshed when the checkpoint is newer).
+`saved/<wrapper>/<M>-<ds>-<wrapper>-best.pth`, each is reloaded with its saved model settings and scored against
+the checkout's data/ directory (or --data-dir). Per-user Recall/NDCG@{10,20,50} are cached in saved/per_user/.
 Per cell and for Recall@20 and NDCG@20: paired Wilcoxon signed-rank (two-sided), paired t (CLT z), paired
 bootstrap 95% CI of the mean / relative difference and exact McNemar on Hit@20; Holm correction across all
 cells (per metric). Results are cached in reports/<wrapper>_significance.json and rendered with the HTML
@@ -79,8 +79,13 @@ class Loaded:
     pass
 
 
-def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device):
-    """Rebuild a best checkpoint with the exact config stored in it, ready for full-sort scoring."""
+def _resolve_data_dir(data_dir):
+    root = os.path.join(CUR_DIR, 'data') if data_dir is None else os.path.expanduser(data_dir)
+    return os.path.realpath(root)
+
+
+def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, data_dir=None):
+    """Rebuild from saved model settings and the current evaluation data directory."""
     from utils.configurator import Config
     from utils.utils import build_model, init_seed
     from utils.dataset import RecDataset
@@ -94,6 +99,9 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device):
     for k in ("device", "monitor", "model", "dataset"):
         cfg.pop(k, None)
     cfg["device"] = str(resolve_device(device))
+    # Checkpoints may come from another machine. Load data from the evaluation
+    # environment, keeping the saved dataset schema and feature filenames.
+    cfg["data_path"] = os.path.join(_resolve_data_dir(data_dir), "")
     config = Config(model_name, dataset_name, cfg)
     for k in config["hyper_parameters"] or []:
         if isinstance(config[k], list):
@@ -164,7 +172,7 @@ def default_device():
     return str(resolve_device())
 
 
-def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False):
+def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, *, data_dir=None):
     """Reload a best checkpoint and store per-user metrics for valid and test (scoring only)."""
     os.makedirs(PER_USER_DIR, exist_ok=True)
     out_path = per_user_path(ckpt_dir, model_name, dataset_name, tag)
@@ -172,16 +180,18 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False):
     if not os.path.exists(src):
         raise FileNotFoundError(src)
     device = resolve_device(device)
+    data_dir = _resolve_data_dir(data_dir)
     stamp = [os.path.abspath(src), os.stat(src).st_mtime_ns, str(device)]
     if not force and os.path.exists(out_path):
         try:
             with np.load(out_path, allow_pickle=False) as saved:
-                if json.loads(saved['meta'].item()).get('stamp') == stamp:
+                meta = json.loads(saved['meta'].item())
+                if meta.get('stamp') == stamp and meta.get('data_dir') == data_dir:
                     return out_path
         except (ValueError, KeyError, OSError):
             pass
 
-    L = load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device)
+    L = load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, data_dir=data_dir)
     model = L.model
     payload = {"item_train_degree": L.item_train_degree}
     check = {}
@@ -210,6 +220,7 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False):
                 "source": "eval_significance",
                 "ckpt": L.path,
                 "stamp": stamp,
+                "data_dir": data_dir,
                 "best_epoch": L.ckpt.get("best_epoch"),
                 "check": check,
             }
@@ -345,19 +356,23 @@ def _stamp(ckpt_dir, model, ds, tags):
     return [[os.path.abspath(path), os.stat(path).st_mtime_ns] for path in paths]
 
 
-def test_cell(model, ds, wrapper, ckpt_dir, device, split="test", base="raw", n_boot=10000, force=False):
+def test_cell(model, ds, wrapper, ckpt_dir, device, split="test", base="raw", n_boot=10000,
+              force=False, *, data_dir=None):
     """Per-user paired tests of one cell (baseline checkpoint vs wrapper checkpoint)."""
+    data_dir = _resolve_data_dir(data_dir)
+
     def score_arm(tag):
         # Different comparisons and devices can share this basename. Keep the
         # cached arm pinned until its scores have been read into memory.
         with file_lock(per_user_path(ckpt_dir, model, ds, tag) + '.lock'):
-            return read_arm(dump_per_user(model, ds, tag, ckpt_dir, device, force=force), split)[:2]
+            path = dump_per_user(model, ds, tag, ckpt_dir, device, force=force, data_dir=data_dir)
+            return read_arm(path, split)[:2]
 
     ua, ma = score_arm(base)
     ub, mb = score_arm(wrapper)
     if not np.array_equal(ua, ub):
         raise RuntimeError(f"{model}/{ds}: the two arms evaluate different users")
-    out = {"model": model, "dataset": ds, "split": split, "device": str(device),
+    out = {"model": model, "dataset": ds, "split": split, "device": str(device), "data_dir": data_dir,
            "stamp": _stamp(ckpt_dir, model, ds, (base, wrapper))}
     for m in METRICS:
         out[m] = pair_tests(ma[m], mb[m], ma["hit@20"], mb["hit@20"], n_boot=n_boot)
@@ -374,26 +389,35 @@ def finalize(store):
     return cells
 
 
-def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=False, on_cell=None, base="raw"):
-    """Test every (model, dataset) in `cells` that has both checkpoints; cells whose checkpoints did not change
-    since the last run come from reports/<wrapper>_significance.json. Returns all stored cells (Holm refreshed)."""
+def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=False, on_cell=None,
+                   base="raw", *, data_dir=None):
+    """Score checkpoint pairs and return the requested cells that scored or had a valid cache hit."""
     device = resolve_device(device)
+    data_dir = _resolve_data_dir(data_dir)
+    completed = []
     with file_lock(store_path(wrapper, "lock", base)):
         store = load_store(wrapper, base)
         for model, ds in cells:
             key = f"{model}/{ds}"
             with checkpoint_locks(ckpt_dir, model, ds, (base, wrapper)):
-                if not all(os.path.exists(ckpt_path(ckpt_dir, model, ds, t)) for t in (base, wrapper)):
+                paths = [ckpt_path(ckpt_dir, model, ds, t) for t in (base, wrapper)]
+                missing = [path for path in paths if not os.path.isfile(path)]
+                if missing:
+                    print(f"  [significance] {key} skipped: missing checkpoint(s): {', '.join(missing)}")
                     continue
                 old = store.get(key)
                 if (not force and old and old.get("split") == split and old.get("device") == str(device)
+                        and old.get("data_dir") == data_dir
                         and old.get("stamp") == _stamp(ckpt_dir, model, ds, (base, wrapper))):
+                    completed.append(key)
                     continue
                 try:
-                    store[key] = test_cell(model, ds, wrapper, ckpt_dir, device, split=split, base=base, force=force)
+                    store[key] = test_cell(model, ds, wrapper, ckpt_dir, device, split=split, base=base,
+                                           force=force, data_dir=data_dir)
                 except Exception as e:  # one broken cell must not stop the rest
                     print(f"  [significance] {key} failed: {type(e).__name__}: {e}")
                     continue
+            completed.append(key)
             finalize(store)
             save_store(wrapper, store, base)
             if on_cell:
@@ -402,7 +426,7 @@ def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=Fa
         save_store(wrapper, store, base)
         if results:
             write_report(wrapper, results, device_name=device_label(device), base=base)
-    return results
+    return [store[key] for key in completed]
 
 
 def fmt_p(p):
@@ -462,6 +486,7 @@ def main(argv=None):
     ap.add_argument("-m", "--models", nargs="+", default=["all"])
     ap.add_argument("-d", "--datasets", nargs="+", default=["all"])
     ap.add_argument("--checkpoint_dir", default=os.path.join(CUR_DIR, "saved"))
+    ap.add_argument("--data-dir", help="Directory containing dataset folders (default: data/ in this checkout)")
     ap.add_argument("--device", default="auto", help="auto (CUDA > MPS > CPU), cuda[:N], mps, or cpu")
     ap.add_argument("--split", default="test", choices=["valid", "test"])
     ap.add_argument("--force", action="store_true", help="re-score the checkpoints and redo every test")
@@ -484,6 +509,9 @@ def main(argv=None):
     if [d.lower() for d in dss] == ["all"]:
         dss = ALL_DATASETS
     cells = [(m, d) for d in dss for m in models]
+    if not cells:
+        print(f"No '{wrapper}' checkpoint cells selected in {args.checkpoint_dir}.", file=sys.stderr)
+        return 1
 
     def show(c, _):
         r = c["recall@20"]
@@ -491,9 +519,9 @@ def main(argv=None):
 
     base = args.vs.lower()
     result = evaluate_cells(wrapper, cells, args.checkpoint_dir, device=device, split=args.split, force=args.force, on_cell=show,
-                            base=base)
+                            base=base, data_dir=args.data_dir)
     if not result:
-        print(f"No cell has both a '{base}' and a '{wrapper}' checkpoint in {args.checkpoint_dir}.")
+        print("No significance results for the requested cells. See the messages above.", file=sys.stderr)
         return 1
     print("report:", store_path(wrapper, "md", base))
     return 0

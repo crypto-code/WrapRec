@@ -105,7 +105,7 @@ The run writes `saved/text_bias/VBPR-wrapper_demo-text_bias-best.pth` and `repor
 
 ## Reload and score
 
-[`load_checkpoint_model`](../scripts/eval_significance.py) rebuilds the backbone and wrapper from the saved config and data before loading their weights. With the same files and wrapper module in place:
+[`load_checkpoint_model`](../scripts/eval_significance.py) rebuilds the backbone and wrapper from the saved model config and this checkout's `data/` directory before loading their weights. For data stored elsewhere, pass `data_dir=` with the parent directory of `wrapper_demo/`. With the same files and wrapper module in place:
 
 ```bash
 PYTHONPATH=src python - <<'PY'

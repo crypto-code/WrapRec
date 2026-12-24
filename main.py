@@ -49,10 +49,11 @@ MULTIMODAL_MODELS = ('ItemKNNCBF VBPR GRCN MGCN MSCA MVGAE SLMRec SMORE MMGCN FR
 ALL_MODELS = ['BPR', 'LightGCN', 'LayerGCN', 'SELFCFED_LGN'] + MULTIMODAL_MODELS
 
 
-def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device):
+def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device, *, data_dir):
     """Score a cell now, or ask the parallel launcher to score it after training."""
     import subprocess
     ckpt_dir = os.path.join(CUR_DIR, ckpt_dir)
+    data_dir = os.path.abspath(data_dir)
     if find_ckpt(ckpt_dir, model, dataset, 'raw') is None or find_ckpt(ckpt_dir, model, dataset, wrapper) is None:
         return
     request = os.environ.get('CRAFT_DEFER_SIGNIFICANCE')
@@ -60,7 +61,7 @@ def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device):
         try:
             with atomic_open(request) as stream:
                 json.dump(dict(wrapper=wrapper, model=model, dataset=dataset, checkpoint_dir=ckpt_dir,
-                               device=str(device)), stream)
+                               device=str(device), data_dir=data_dir), stream)
         except OSError as exc:
             print(f'Could not queue significance for {model}/{dataset}: {exc}', file=sys.stderr)
         return
@@ -72,7 +73,7 @@ def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device):
         try:
             subprocess.run([sys.executable, os.path.join(CUR_DIR, 'scripts', 'eval_significance.py'), '--wrapper', wrapper,
                             '-m', model, '-d', dataset, '--checkpoint_dir', ckpt_dir,
-                            '--device', str(device)],
+                             '--device', str(device), '--data-dir', data_dir],
                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)
         except OSError as e:
             log.write(f'significance test of {model}/{dataset} could not start: {e}\n')
@@ -295,7 +296,7 @@ def main():
                 monitor.export_html_markdown_report(report_paths, [rec])
 
         if live and wrapper and not args.no_save_model and rec.get('status') in ('✓ CONVERGED', '✓ COMPLETED'):
-            run_significance(wrapper, model_name, dataset_name, ckpt_dir, live.dir, device)
+            run_significance(wrapper, model_name, dataset_name, ckpt_dir, live.dir, device, data_dir=config['data_path'])
 
     # Render Final Rich Summary Table
     monitor.render_final_summary()

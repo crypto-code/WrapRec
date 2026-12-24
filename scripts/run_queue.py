@@ -217,10 +217,11 @@ def run(args, forwarded):
                     if cancelled:
                         break
                     cell = json.loads(request.read_text())
+                    data_args = ['--data-dir', cell['data_dir']] if 'data_dir' in cell else []
                     postprocess = subprocess.Popen(
                         [sys.executable, '-u', str(ROOT / 'scripts/eval_significance.py'),
                          '--wrapper', cell['wrapper'], '-m', cell['model'], '-d', cell['dataset'],
-                         '--checkpoint_dir', cell['checkpoint_dir'], '--device', cell['device']],
+                         '--checkpoint_dir', cell['checkpoint_dir'], '--device', cell['device'], *data_args],
                         cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                     )
                     while not cancelled and postprocess.poll() is None:
