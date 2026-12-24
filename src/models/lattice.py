@@ -113,7 +113,7 @@ class LATTICE(GeneralRecommender):
             else:
                 image_adj = knn_coo(self.image_embedding.weight, self.knn_k, epsilon=1e-7)
                 if use_cache:
-                    torch.save(image_adj.cpu(), image_adj_file)
+                    self.save_graph_cache(image_adj_file, image_adj.cpu())
             self.image_original_adj = self._edges(image_adj)
 
         if self.t_feat is not None:
@@ -124,7 +124,7 @@ class LATTICE(GeneralRecommender):
             else:
                 text_adj = knn_coo(self.text_embedding.weight, self.knn_k, epsilon=1e-7)
                 if use_cache:
-                    torch.save(text_adj.cpu(), text_adj_file)
+                    self.save_graph_cache(text_adj_file, text_adj.cpu())
             self.text_original_adj = self._edges(text_adj)
 
     def _edges(self, adj):

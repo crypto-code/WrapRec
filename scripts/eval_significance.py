@@ -16,7 +16,7 @@ Usage:
   python scripts/eval_significance.py --wrapper adapter -m MGCN VBPR -d baby --force
   python scripts/eval_significance.py --wrapper muse --vs chase          # MUSE against CHASE (paired, same users)
 
-`evaluate_cells` is also what the live dashboard (scripts/dashboard.py) calls after each finished cell.
+The launchers call this script for live comparisons, after training drains when running in parallel.
 """
 
 import os
@@ -34,8 +34,9 @@ for _p in (os.path.join(CUR_DIR, "src"), CUR_DIR):
         sys.path.insert(0, _p)
 
 from utils.ui_monitor import html_table, report_header, delta_cell, H, C, COLORS, GROUP_BG  # noqa: E402
-from utils.results_store import ckpt_file, ckpt_subdir, find_ckpt, load_state_strict  # noqa: E402
+from utils.results_store import checkpoint_locks, ckpt_file, ckpt_subdir, find_ckpt, load_state_strict  # noqa: E402
 from utils.device import device_label, evaluation_batch_size, resolve_device
+from utils.file_io import atomic_open, file_lock
 
 ALL_DATASETS = ["baby", "clothing", "sports", "elec"]
 TOPKS = (10, 20, 50)
@@ -214,7 +215,8 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False):
             }
         )
     )
-    np.savez_compressed(out_path, **payload)
+    with atomic_open(out_path, 'wb') as stream:
+        np.savez_compressed(stream, **payload)
 
     stem = os.path.basename(out_path)[:-4]
     bad = {
@@ -233,22 +235,22 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False):
 
 def read_arm(path, split):
     """Per-user metrics of one arm (paired across arms by user id), plus top-50 lists and positives."""
-    z = np.load(path, allow_pickle=False)
-    metrics = {
-        k.split("/", 1)[1]: z[k].astype(np.float64)
-        for k in z.files
-        if k.startswith(f"{split}/") and "@" in k
-    }
-    extra = {
-        k: z[k]
-        for k in (
-            "item_train_degree",
-            f"{split}/top50",
-            f"{split}/pos_offsets",
-            f"{split}/pos_flat",
-        )
-    }
-    return z[f"{split}/users"], metrics, extra
+    with np.load(path, allow_pickle=False) as z:
+        metrics = {
+            k.split("/", 1)[1]: z[k].astype(np.float64)
+            for k in z.files
+            if k.startswith(f"{split}/") and "@" in k
+        }
+        extra = {
+            k: z[k]
+            for k in (
+                "item_train_degree",
+                f"{split}/top50",
+                f"{split}/pos_offsets",
+                f"{split}/pos_flat",
+            )
+        }
+        return z[f"{split}/users"], metrics, extra
 
 
 # ---------------------------------------------------------------------------
@@ -334,7 +336,7 @@ def load_store(wrapper, base="raw"):
 
 def save_store(wrapper, store, base="raw"):
     os.makedirs(os.path.dirname(store_path(wrapper, "json", base)), exist_ok=True)
-    with open(store_path(wrapper, "json", base), "w", encoding="utf-8") as f:
+    with atomic_open(store_path(wrapper, "json", base)) as f:
         json.dump(store, f, indent=1)
 
 
@@ -345,9 +347,14 @@ def _stamp(ckpt_dir, model, ds, tags):
 
 def test_cell(model, ds, wrapper, ckpt_dir, device, split="test", base="raw", n_boot=10000, force=False):
     """Per-user paired tests of one cell (baseline checkpoint vs wrapper checkpoint)."""
-    paths = [dump_per_user(model, ds, t, ckpt_dir, device, force=force) for t in (base, wrapper)]
-    ua, ma, _ = read_arm(paths[0], split)
-    ub, mb, _ = read_arm(paths[1], split)
+    def score_arm(tag):
+        # Different comparisons and devices can share this basename. Keep the
+        # cached arm pinned until its scores have been read into memory.
+        with file_lock(per_user_path(ckpt_dir, model, ds, tag) + '.lock'):
+            return read_arm(dump_per_user(model, ds, tag, ckpt_dir, device, force=force), split)[:2]
+
+    ua, ma = score_arm(base)
+    ub, mb = score_arm(wrapper)
     if not np.array_equal(ua, ub):
         raise RuntimeError(f"{model}/{ds}: the two arms evaluate different users")
     out = {"model": model, "dataset": ds, "split": split, "device": str(device),
@@ -371,34 +378,31 @@ def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=Fa
     """Test every (model, dataset) in `cells` that has both checkpoints; cells whose checkpoints did not change
     since the last run come from reports/<wrapper>_significance.json. Returns all stored cells (Holm refreshed)."""
     device = resolve_device(device)
-    import fcntl  # one writer at a time: detached per-cell runs from the dashboard may overlap
-
-    os.makedirs(os.path.dirname(store_path(wrapper, "json", base)), exist_ok=True)
-    lock = open(store_path(wrapper, "lock", base), "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    store = load_store(wrapper, base)
-    for model, ds in cells:
-        key = f"{model}/{ds}"
-        if not all(os.path.exists(ckpt_path(ckpt_dir, model, ds, t)) for t in (base, wrapper)):
-            continue
-        old = store.get(key)
-        if (not force and old and old.get("split") == split and old.get("device") == str(device)
-                and old.get("stamp") == _stamp(ckpt_dir, model, ds, (base, wrapper))):
-            continue
-        try:
-            store[key] = test_cell(model, ds, wrapper, ckpt_dir, device, split=split, base=base, force=force)
-        except Exception as e:  # one broken cell must not stop the rest
-            print(f"  [significance] {key} failed: {type(e).__name__}: {e}")
-            continue
-        finalize(store)
+    with file_lock(store_path(wrapper, "lock", base)):
+        store = load_store(wrapper, base)
+        for model, ds in cells:
+            key = f"{model}/{ds}"
+            with checkpoint_locks(ckpt_dir, model, ds, (base, wrapper)):
+                if not all(os.path.exists(ckpt_path(ckpt_dir, model, ds, t)) for t in (base, wrapper)):
+                    continue
+                old = store.get(key)
+                if (not force and old and old.get("split") == split and old.get("device") == str(device)
+                        and old.get("stamp") == _stamp(ckpt_dir, model, ds, (base, wrapper))):
+                    continue
+                try:
+                    store[key] = test_cell(model, ds, wrapper, ckpt_dir, device, split=split, base=base, force=force)
+                except Exception as e:  # one broken cell must not stop the rest
+                    print(f"  [significance] {key} failed: {type(e).__name__}: {e}")
+                    continue
+            finalize(store)
+            save_store(wrapper, store, base)
+            if on_cell:
+                on_cell(store[key], list(store.values()))
+        results = finalize(store)
         save_store(wrapper, store, base)
-        if on_cell:
-            on_cell(store[key], list(store.values()))
-    finalize(store)
-    save_store(wrapper, store, base)
-    fcntl.flock(lock, fcntl.LOCK_UN)
-    lock.close()
-    return list(store.values())
+        if results:
+            write_report(wrapper, results, device_name=device_label(device), base=base)
+    return results
 
 
 def fmt_p(p):
@@ -447,7 +451,7 @@ def write_report(wrapper, cells, device_name="-", base="raw"):
             groups.append((ds.upper(), rows))
         lines.append(html_table(header, groups))
     os.makedirs(os.path.dirname(store_path(wrapper, "md", base)), exist_ok=True)
-    with open(store_path(wrapper, "md", base), "w", encoding="utf-8") as f:
+    with atomic_open(store_path(wrapper, "md", base)) as f:
         f.write("\n".join(lines))
     return store_path(wrapper, "md", base)
 
@@ -491,7 +495,7 @@ def main(argv=None):
     if not result:
         print(f"No cell has both a '{base}' and a '{wrapper}' checkpoint in {args.checkpoint_dir}.")
         return 1
-    print("report:", write_report(wrapper, result, device_name=device_label(device), base=base))
+    print("report:", store_path(wrapper, "md", base))
     return 0
 
 

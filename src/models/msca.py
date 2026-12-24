@@ -56,7 +56,7 @@ class MSCA(GeneralRecommender):
             self.struct_original_adj = self.sparse_adj_to_device(torch.load(struct_adj_file, map_location='cpu', weights_only=True))
         else:
             self.struct_original_adj = self.get_struct_adj_mat()
-            torch.save(self.struct_original_adj.cpu(), struct_adj_file)
+            self.save_graph_cache(struct_adj_file, self.struct_original_adj.cpu())
             self.struct_original_adj = self.sparse_adj_to_device(self.struct_original_adj)
 
         # construct normalized modality-specific item-item matrix
@@ -102,7 +102,7 @@ class MSCA(GeneralRecommender):
             else:
                 image_adj = knn_coo(self.image_embedding.weight, self.knn_k)
                 if use_cache:
-                    torch.save(image_adj, image_adj_file)
+                    self.save_graph_cache(image_adj_file, image_adj)
             self.image_original_adj = self.sparse_adj_to_device(image_adj)
         if self.t_feat is not None:
             if use_cache and os.path.exists(text_adj_file):
@@ -110,7 +110,7 @@ class MSCA(GeneralRecommender):
             else:
                 text_adj = knn_coo(self.text_embedding.weight, self.knn_k)
                 if use_cache:
-                    torch.save(text_adj, text_adj_file)
+                    self.save_graph_cache(text_adj_file, text_adj)
             self.text_original_adj = self.sparse_adj_to_device(text_adj)
 
     def get_norm_adj_mat(self):

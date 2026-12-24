@@ -14,6 +14,7 @@ from torch_geometric.utils import remove_self_loops, add_self_loops, degree
 import torch_geometric
 
 from common.abstract_recommender import GeneralRecommender
+from utils.file_io import atomic_open
 from common.loss import BPRLoss, EmbLoss
 from common.init import xavier_uniform_initialization
 
@@ -55,7 +56,8 @@ class DualGNN(GeneralRecommender):
             from utils.utils import generate_user_graph_dict_from_inter
             train_inter = dataset.inter_matrix(form='coo')
             self.user_graph_dict = generate_user_graph_dict_from_inter(train_inter, self.num_user)
-            np.save(user_graph_path, self.user_graph_dict, allow_pickle=True)
+            with atomic_open(user_graph_path, 'wb') as stream:
+                np.save(stream, self.user_graph_dict, allow_pickle=True)
         else:
             self.user_graph_dict = np.load(user_graph_path, allow_pickle=True).item()
 
@@ -350,4 +352,3 @@ class Base_gcn(MessagePassing):
 
     def __repr(self):
         return '{}({},{})'.format(self.__class__.__name__, self.in_channels, self.out_channels)
-

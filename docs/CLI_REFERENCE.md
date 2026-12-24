@@ -28,7 +28,17 @@ For `main.py`, pass separate arguments or comma-separated lists (`-m MGCN FREEDO
 | `--checkpoint_dir DIR` | Use a different checkpoint root (default `saved`). The results lookup still checks `reports/`. |
 | `--report_file FILE` | Write an extra Markdown report. The mode's default report and JSON are still written. |
 | `--force_retrain` / `--no_save_latest` | Start from scratch despite saved outputs, or disable writing new mid-run resume checkpoints. See [repeat or resume](RESULTS.md#repeat-or-resume-a-run). |
+| `-j N`, `--jobs N` | Shell-only: run up to `N` model/dataset pairs at once. Default: `1`. |
 | `--no-dashboard` / `--dashboard-port PORT` | Shell-only: disable the live web view, or choose the first port to try (default `8765`). |
+
+## Run cells in parallel
+
+```bash
+./run_baseline.sh -m "BPR LightGCN" -d baby --jobs 2
+./run_improved.sh --wrapper muse -m "BPR LightGCN" -d baby --jobs 2
+```
+
+Each slot runs one model on one dataset. When a slot frees up, the next cell starts. The limit applies per launcher, and all workers use the selected device, so they share its memory. Parallel worker output is saved in `log/queue-*/`; the terminal shows starts, completions, and failures. An individual failure doesn't stop the remaining cells. Ctrl-C stops active workers, including their subprocesses. See [device and memory guidance](DEVICES.md#parallel-jobs-on-one-gpu) before increasing concurrency on a single GPU.
 
 ## Configuration
 

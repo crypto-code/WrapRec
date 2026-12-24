@@ -99,7 +99,7 @@ class MGCN(GeneralRecommender):
             else:
                 image_adj = knn_coo(self.image_embedding.weight, self.knn_k)
                 if use_cache:
-                    torch.save(image_adj, image_adj_file)
+                    self.save_graph_cache(image_adj_file, image_adj)
             self.image_original_adj = self.sparse_adj_to_device(image_adj)
 
         if self.t_feat is not None:
@@ -108,7 +108,7 @@ class MGCN(GeneralRecommender):
             else:
                 text_adj = knn_coo(self.text_embedding.weight, self.knn_k)
                 if use_cache:
-                    torch.save(text_adj, text_adj_file)
+                    self.save_graph_cache(text_adj_file, text_adj)
             self.text_original_adj = self.sparse_adj_to_device(text_adj)
 
     def pre_epoch_processing(self):

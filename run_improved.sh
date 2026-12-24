@@ -45,12 +45,18 @@ EPOCHS=1000; STOPPING_STEP=15; BATCH_SIZE=2048; LR=0.001
 EXTRA_ARGS=()
 DASHBOARD=1
 DASHBOARD_PORT=8765
+JOBS=1
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --no-dashboard|--no_dashboard) DASHBOARD=0; shift ;;
         --dashboard-port) DASHBOARD_PORT="$2"; shift 2 ;;
         --keep-dashboard) DASH_KEEP=1; shift ;;
+        -j|--jobs)
+            if [[ $# -lt 2 ]]; then echo "--jobs needs a positive integer" >&2; exit 2; fi
+            JOBS="$2"; shift 2 ;;
+        --jobs=*) JOBS="${1#*=}"; shift ;;
+        -j[0-9]*) JOBS="${1#-j}"; shift ;;
         -w|--wrapper) WRAPPER="$2"; shift 2 ;;
         --all-models) MODELS="$ALL_MODELS"; shift ;;
         --all-multimodal) MODELS="$ALL_MULTIMODAL_MODELS"; shift ;;
@@ -66,8 +72,9 @@ while [[ $# -gt 0 ]]; do
             EXTRA_ARGS+=(--cfg); shift
             while [[ $# -gt 0 && "$1" != -* ]]; do EXTRA_ARGS+=("$1"); shift; done ;;
         -h|--help) sed -n 2,21p "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-             echo "Options: --wrapper NAME  -m MODELS|all|multimodal|cf  -d DATASETS|all  --all-models  --all-multimodal  --all-cf  --all-datasets"
-             echo "         --device auto|cuda[:N]|mps|cpu (auto: CUDA > MPS > CPU)"
+            echo "Options: --wrapper NAME  -m MODELS|all|multimodal|cf  -d DATASETS|all  --all-models  --all-multimodal  --all-cf  --all-datasets"
+            echo "         -j, --jobs N   Concurrent model/dataset pairs (default: 1)"
+            echo "         --device auto|cuda[:N]|mps|cpu (auto: CUDA > MPS > CPU)"
             echo "         -e EPOCHS  -s PATIENCE  -b BATCH  --lr LR  --cfg k=v ...  --force_retrain  --no_save_latest  --no-dashboard  --dashboard-port N (first port tried)  --keep-dashboard"
             echo "Wrappers: $("$PYTHON" -c "import sys; sys.path.insert(0, '$SCRIPT_DIR/src'); from wrappers import available_wrappers as a; print(' '.join(a()))")"
             exit 0 ;;
@@ -84,37 +91,12 @@ echo "  WrapRec Improved Runner (wrapper: $WRAPPER)"
 echo "  Models:   $MODELS"
 echo "  Datasets: $DATASETS"
 echo "  Epochs:   $EPOCHS (patience: $STOPPING_STEP)"
+echo "  Jobs:     $JOBS"
 echo "=================================================================="
 
-cd "$SCRIPT_DIR"
-if [ "$DASHBOARD" = "1" ]; then
-    CELLS=""; for d in $DATASETS; do for m in $MODELS; do CELLS="$CELLS $d/$m"; done; done
-    source "$SCRIPT_DIR/scripts/start_dashboard.sh"
-    start_dashboard "$PYTHON" "$SCRIPT_DIR" "${CELLS# }" "$DASHBOARD_PORT"
-fi
-FAILED_RUNS=""
-for d in $DATASETS; do
-    for m in $MODELS; do
-        # the baseline's per-cell hyperparameters, so the wrapper is the only difference
-        MODEL_ARGS=$(./run_baseline.sh --print-args "$m" "$d")
-        echo ""
-        echo ">>> Queueing: $m on $d with wrapper $WRAPPER and hyperparameters: $MODEL_ARGS"
-        "$PYTHON" main.py -m "$m" -d "$d" -e "$EPOCHS" --stopping_step "$STOPPING_STEP" -b "$BATCH_SIZE" --lr "$LR" \
-            $MODEL_ARGS --wrapper "$WRAPPER" "${EXTRA_ARGS[@]}" || FAILED_RUNS="$FAILED_RUNS $m/$d"
-    done
-done
-
-echo ""
-echo "=================================================================="
-STATUS=0
-if [ -n "$FAILED_RUNS" ]; then
-    echo "  FAILED runs:$FAILED_RUNS (see the traceback above)"
-    STATUS=1
-else
-    echo "  All $WRAPPER runs completed."
-    echo "  Report updated: reports/${WRAPPER//+/_}_results.md"
-    echo "  Significance:   python scripts/eval_significance.py --wrapper $WRAPPER"
-fi
-echo "=================================================================="
-if type dashboard_wait > /dev/null 2>&1; then dashboard_wait; fi   # stay up until q / Ctrl-C
-exit $STATUS
+QUEUE_OPTIONS=()
+if [[ "$DASHBOARD" == 0 ]]; then QUEUE_OPTIONS+=(--no-dashboard); fi
+if [[ "${DASH_KEEP:-0}" == 1 ]]; then QUEUE_OPTIONS+=(--keep-dashboard); fi
+exec "$PYTHON" "$SCRIPT_DIR/scripts/run_queue.py" --models "$MODELS" --datasets "$DATASETS" --wrapper "$WRAPPER" \
+    --jobs "$JOBS" --epochs "$EPOCHS" --stopping-step "$STOPPING_STEP" --batch-size "$BATCH_SIZE" --lr "$LR" \
+    --dashboard-port "$DASHBOARD_PORT" "${QUEUE_OPTIONS[@]}" -- "${EXTRA_ARGS[@]}"

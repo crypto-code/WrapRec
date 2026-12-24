@@ -74,6 +74,7 @@ python -m pip install -r requirements.txt
 - Weights are saved to `saved/baseline/` and `saved/<wrapper>/` (a stack `a+b` goes to `saved/a_b/`).
 - Paired significance tests against the baseline: `python scripts/eval_significance.py --wrapper adapter`.
 - Needs bash >= 4 (`brew install bash` on macOS).
+- Both launchers accept [`--jobs N`](docs/CLI_REFERENCE.md#run-cells-in-parallel) to run several model–dataset pairs at once. The default is one job.
 - Device selection defaults to CUDA -> MPS -> CPU. Pass `--device mps` to require Metal or `--device cpu` to force CPU.
 
 Both scripts also open a live dashboard (default `http://127.0.0.1:8765`, the next free port if busy) with the queue, training curves, a diagram of the model and baseline vs wrapper results. It stays up after the run until you press `q` or Ctrl-C. Use `--no-dashboard` to skip it.

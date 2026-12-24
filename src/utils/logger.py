@@ -24,7 +24,7 @@ def init_logger(config):
     if not os.path.exists(LOGROOT):
         os.makedirs(LOGROOT, exist_ok=True)
 
-    logfilename = '{}-{}-{}.log'.format(config['model'], config['dataset'], get_local_time())
+    logfilename = '{}-{}-{}-{}.log'.format(config['model'], config['dataset'], get_local_time(), os.getpid())
 
     logfilepath = os.path.join(LOGROOT, logfilename)
 
@@ -64,5 +64,4 @@ def init_logger(config):
     for h in handlers:
         root_logger.addHandler(h)
     root_logger.setLevel(level)
-
 

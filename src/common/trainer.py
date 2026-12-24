@@ -17,6 +17,7 @@ from logging import getLogger
 from utils.utils import early_stopping, dict2str
 from utils.topk_evaluator import TopKEvaluator
 from utils.results_store import ckpt_file, load_state_strict
+from utils.file_io import atomic_open
 
 
 class AbstractTrainer(object):
@@ -498,9 +499,8 @@ class Trainer(AbstractTrainer):
                             "state_dict": self.model.state_dict(),
                             "config": clean_cfg,
                         }
-                        temp_best = best_ckpt_file + ".tmp"
-                        torch.save(best_payload, temp_best)
-                        os.replace(temp_best, best_ckpt_file)
+                        with atomic_open(best_ckpt_file, 'wb') as stream:
+                            torch.save(best_payload, stream)
                         self.logger.info(f"💾 Best checkpoint saved: {best_ckpt_file}")
 
                 # Mid-run resume checkpoint (weights + Adam/scheduler state, ~2.5x the size of
@@ -532,9 +532,8 @@ class Trainer(AbstractTrainer):
                         "lr_scheduler_state_dict": self.lr_scheduler.state_dict(),
                         "config": clean_cfg,
                     }
-                    temp_latest = latest_ckpt_file + ".tmp"
-                    torch.save(latest_payload, temp_latest)
-                    os.replace(temp_latest, latest_ckpt_file)
+                    with atomic_open(latest_ckpt_file, 'wb') as stream:
+                        torch.save(latest_payload, stream)
 
                 if monitor:
                     monitor.finish_epoch(

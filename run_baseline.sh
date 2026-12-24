@@ -61,6 +61,7 @@ LR=0.001
 EXTRA_ARGS=()
 DASHBOARD=1
 DASHBOARD_PORT=8765
+JOBS=1
 
 # ==============================================================================
 # Optimal Model Hyperparameter Registry (All 21 Recommender Models)
@@ -253,6 +254,13 @@ while [[ $# -gt 0 ]]; do
             DASH_KEEP=1
             shift
             ;;
+        -j|--jobs)
+            if [[ $# -lt 2 ]]; then echo "--jobs needs a positive integer" >&2; exit 2; fi
+            JOBS="$2"
+            shift 2
+            ;;
+        --jobs=*) JOBS="${1#*=}"; shift ;;
+        -j[0-9]*) JOBS="${1#-j}"; shift ;;
         --force_retrain)
             EXTRA_ARGS+=(--force_retrain)
             shift
@@ -298,6 +306,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --all-datasets       Run across all 4 datasets (baby clothing sports elec)"
             echo "  -m, --models STR     Specific model(s) (e.g. 'FREEDOM', 'BM3', 'all', 'multimodal', 'cf'); default: all"
             echo "  -d, --datasets STR   Specific dataset(s) (e.g. 'sports', 'baby', 'all'); default: all"
+            echo "  -j, --jobs N         Run up to N model/dataset pairs concurrently (default: 1)"
             echo "  Cells with a stored result (baseline_results.json / baseline.md) are skipped, not retrained"
             echo "  --no-dashboard       Do not start the live web dashboard (default: http://127.0.0.1:8765, or the next free port; --dashboard-port N = first port tried)"
             echo "                       After the runs it stays up until q / Ctrl-C (--keep-dashboard: also without a terminal)"
@@ -342,39 +351,13 @@ echo "  WrapRec Baseline Runner (raw features)"
 echo "  Models:   $MODELS"
 echo "  Datasets: $DATASETS"
 echo "  Epochs:   $EPOCHS (patience: $STOPPING_STEP)"
+echo "  Jobs:     $JOBS"
 echo "  Python:   $PYTHON"
 echo "=================================================================="
 
-cd "$WORKDIR"
-if [ "$DASHBOARD" = "1" ]; then
-    CELLS=""; for d in $DATASETS; do for m in $MODELS; do CELLS="$CELLS $d/$m"; done; done
-    source "$WORKDIR/scripts/start_dashboard.sh"
-    start_dashboard "$PYTHON" "$WORKDIR" "${CELLS# }" "$DASHBOARD_PORT"
-fi
-FAILED_RUNS=""
-
-# Run queued combinations
-for d in $DATASETS; do
-    for m in $MODELS; do
-        MODEL_ARGS=$(get_model_args "$m" "$d")
-        echo ""
-        echo ">>> Queueing: $m on $d with hyperparameters: $MODEL_ARGS"
-        "$PYTHON" main.py -m "$m" -d "$d" -e "$EPOCHS" --stopping_step "$STOPPING_STEP" \
-        -b "$BATCH_SIZE" --lr "$LR" $MODEL_ARGS "${EXTRA_ARGS[@]}" || FAILED_RUNS="$FAILED_RUNS $m/$d"
-    done
-done
-
-echo ""
-echo "=================================================================="
-STATUS=0
-if [ -n "$FAILED_RUNS" ]; then
-    echo "  FAILED runs:$FAILED_RUNS (see the traceback above)"
-    STATUS=1
-else
-    echo "  All baseline runs completed."
-    echo "  Reports updated: reports/baseline.md"
-    echo "  Next: ./run_improved.sh --wrapper trivial (or adapter, fusion, distill, roar)"
-fi
-echo "=================================================================="
-if type dashboard_wait > /dev/null 2>&1; then dashboard_wait; fi   # stay up until q / Ctrl-C
-exit $STATUS
+QUEUE_OPTIONS=()
+if [[ "$DASHBOARD" == 0 ]]; then QUEUE_OPTIONS+=(--no-dashboard); fi
+if [[ "${DASH_KEEP:-0}" == 1 ]]; then QUEUE_OPTIONS+=(--keep-dashboard); fi
+exec "$PYTHON" "$WORKDIR/scripts/run_queue.py" --models "$MODELS" --datasets "$DATASETS" --jobs "$JOBS" \
+    --epochs "$EPOCHS" --stopping-step "$STOPPING_STEP" --batch-size "$BATCH_SIZE" --lr "$LR" \
+    --dashboard-port "$DASHBOARD_PORT" "${QUEUE_OPTIONS[@]}" -- "${EXTRA_ARGS[@]}"

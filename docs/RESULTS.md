@@ -39,6 +39,6 @@ Results go to `reports/<wrapper>_significance.{md,json}` (or `reports/<wrapper>_
 
 ## Live dashboard
 
-By default the shell scripts start a dashboard at `http://127.0.0.1:8765` or the next free port. It shows the run queue, epoch curves, the wrapper/backbone diagram, and recorded comparisons. While attached to a terminal, it stays open after training until `q` or Ctrl-C. Use `--no-dashboard` in unattended runs. With live reporting enabled, a finished wrapped cell can also trigger its significance test if a baseline checkpoint exists.
+By default the shell scripts start a dashboard at `http://127.0.0.1:8765` or the next free port. It shows the run queue, epoch curves, the wrapper/backbone diagram, and recorded comparisons. With [parallel jobs](CLI_REFERENCE.md#run-cells-in-parallel), active cells have live indicators in the same queue; click one to inspect its progress. While attached to a terminal, the dashboard stays open after training until `q` or Ctrl-C. Use `--no-dashboard` to run just training. With live reporting enabled, finished wrapped cells can trigger significance tests when baseline checkpoints exist. Parallel runs defer those tests until the training queue drains.
 
 Finished curves are kept under `reports/live/curves/`, and saved model diagrams in `reports/model_graphs.json`. To view saved results again, run `python scripts/dashboard.py --port 8765` from the checkout root. The server uses the loopback address by default and prints its port.

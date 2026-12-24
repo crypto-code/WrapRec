@@ -6,6 +6,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from utils.graph_ops import sparse_mm
+from utils.file_io import atomic_open
 
 
 class AbstractRecommender(nn.Module):
@@ -148,6 +149,12 @@ class GeneralRecommender(AbstractRecommender):
     def feature_cache_suffix(self):
         """Filename suffix isolating kNN-graph caches by feature source."""
         return f'_{self.feature_cache_tag}' if self.feature_cache_tag else ''
+
+    @staticmethod
+    def save_graph_cache(path, graph):
+        """Publish a complete cache file for other model processes to read."""
+        with atomic_open(path, 'wb') as stream:
+            torch.save(graph, stream)
 
     def sparse_adj_to_device(self, sparse_adj):
         """Keep the sparse representation on CPU; MPS propagation uses dense edge lists."""

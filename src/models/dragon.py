@@ -14,6 +14,7 @@ import torch_geometric
 
 from common.abstract_recommender import GeneralRecommender
 from utils.graph_ops import knn_coo
+from utils.file_io import atomic_open
 from common.loss import BPRLoss, EmbLoss
 from common.init import xavier_uniform_initialization
 
@@ -63,7 +64,8 @@ class DRAGON(GeneralRecommender):
             from utils.utils import generate_user_graph_dict_from_inter
             train_inter = dataset.inter_matrix(form='coo')
             self.user_graph_dict = generate_user_graph_dict_from_inter(train_inter, self.num_user)
-            np.save(user_graph_path, self.user_graph_dict, allow_pickle=True)
+            with atomic_open(user_graph_path, 'wb') as stream:
+                np.save(stream, self.user_graph_dict, allow_pickle=True)
         else:
             self.user_graph_dict = np.load(user_graph_path, allow_pickle=True).item()
 
@@ -167,7 +169,7 @@ class DRAGON(GeneralRecommender):
                 del text_adj
                 del image_adj
             if use_cache:
-                torch.save(self.mm_adj.cpu(), mm_adj_file)
+                self.save_graph_cache(mm_adj_file, self.mm_adj.cpu())
             self.mm_adj = self.sparse_adj_to_device(self.mm_adj)
 
     def pre_epoch_processing(self):

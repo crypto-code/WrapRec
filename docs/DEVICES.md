@@ -34,6 +34,18 @@ PyTorch 2.2.2 on Intel macOS lacks some Metal kernels. SMORE's FFT, GRCN's detac
 - The default MPS evaluator caps the score tile at about four million entries (16 MiB in FP32), up to 4,096 users. Set `--cfg eval_batch_size=32` for smaller explicit batches when a wrapper needs several score matrices. Lower `-b` if the training loss needs less memory; batch composition affects training objectives that use in-batch negatives.
 - kNN construction uses blocks, but still compares all item pairs. A cold graph build on a large catalog takes longer than reusing an existing graph. The launchers respect PyTorch's allocator defaults and any memory settings configured before launch.
 
+## Parallel jobs on one GPU
+
+`--jobs` controls how many independent cells run at once. It does not split a model across GPUs. Start by measuring a single job at your preferred training batch size, including graph construction and validation. On CUDA, sample both utilization and memory:
+
+```bash
+nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv -l 1
+```
+
+For example, if one job at `-b 16384` already uses **11,355 of 16,384 MiB**, keep `--jobs 1` at that batch size. Two similar jobs would need more memory than the GPU has. To see whether concurrency improves throughput on a smaller dataset, compare one large job with `--jobs 2 -b 4096` and `--cfg eval_batch_size=128`. Increase the batch size only if the two-worker run has memory headroom through training and validation. Compare elapsed time for the same set of cells; CPU usage alone does not tell you whether GPU concurrency will help.
+
+Start `elec` separately with `--jobs 1`, a smaller training batch (for example `-b 2048`), and `--cfg eval_batch_size=64`. MUSE holds several full-catalog training score matrices, and `elec` has 63,001 items. Set `--no-dashboard` for training-only timing; run [paired significance](RESULTS.md#paired-significance) separately. Use matching training batch sizes when reporting raw-vs-wrapped results, since changing the batch also changes some training objectives.
+
 ## Verify on a Mac
 
 The smoke checker always disables implicit MPS fallback. With no input files it generates a temporary fixture, runs every baseline and every built-in wrapper on VBPR (plus `adapter+distill`), and checks cold scoring, finite gradients, checkpoint reload, and a resumed optimizer step. Add `--matrix` to check all registered wrappers against all backbones; unsupported pairings are marked `SKIP`. The checker uses smaller wrapper widths while keeping the default algorithm paths.

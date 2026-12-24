@@ -18,6 +18,7 @@ from rich.panel import Panel
 from rich.text import Text
 
 from utils.results_store import load_results, save_mode_json
+from utils.file_io import atomic_open, file_lock
 
 # ---------------------------------------------------------------------------
 # HTML report styling shared by every report in reports/ (GitHub renders inline styles)
@@ -709,7 +710,7 @@ class TrainingStudioMonitor:
                 )
             self.console.print(summary_table)
 
-    def export_html_markdown_report(self, output_paths):
+    def export_html_markdown_report(self, output_paths, records=()):
         """Write one Markdown report and one results JSON per feature mode."""
 
         if isinstance(output_paths, dict):
@@ -729,31 +730,30 @@ class TrainingStudioMonitor:
         # Every mode keeps its own results file (baseline_results.json, <wrapper>_results.json). The stored results of
         # each mode are loaded (json, legacy history, report table), so the reports never shrink to the cells run just
         # now; the raw mode is loaded too because the "vs baseline" section of a wrapper report needs it.
-        seen = {}
-        for mode in set(mode_paths) | {"raw"}:
-            for (ds, model), r in load_results(reports_dir, mode).items():
-                seen[(ds, model, mode)] = r
-        for r in self.results_ledger:
-            seen[(r["dataset"].lower(), r["model"].lower(), r.get("feature_mode", "raw").lower())] = r
-
-        all_records = [{k: v for k, v in r.items() if not k.startswith("_")} for r in seen.values()]
-        for r in all_records:
-            r.setdefault("feature_mode", "raw")
-
         updated_paths = []
-        for mode, paths in mode_paths.items():
-            content = render_benchmark_markdown(all_records, mode, self.device_name)
-            if content is None:
-                continue
-            try:  # the mode's own results file (baseline_results.json / <wrapper>_results.json)
+        # Serialize the read/merge/write, not just the final write. Only apply
+        # this cell's new records; the terminal ledger may contain stale cache hits.
+        with file_lock(os.path.join(reports_dir, '.locks', 'reports.lock')):
+            seen = {}
+            for mode in set(mode_paths) | {"raw"}:
+                for (ds, model), r in load_results(reports_dir, mode).items():
+                    seen[(ds, model, mode)] = r
+            for r in records:
+                seen[(r["dataset"].lower(), r["model"].lower(), r.get("feature_mode", "raw").lower())] = r
+            all_records = [{k: v for k, v in r.items() if not k.startswith("_")} for r in seen.values()]
+            for r in all_records:
+                r.setdefault("feature_mode", "raw")
+
+            for mode, paths in mode_paths.items():
+                content = render_benchmark_markdown(all_records, mode, self.device_name)
+                if content is None:
+                    continue
                 save_mode_json(reports_dir, mode, all_records)
-            except OSError:
-                pass
-            for p in paths:
-                os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
-                with open(p, "w", encoding="utf-8") as f:
-                    f.write(content)
-                updated_paths.append(p)
+                for p in paths:
+                    os.makedirs(os.path.dirname(os.path.abspath(p)), exist_ok=True)
+                    with atomic_open(p) as f:
+                        f.write(content)
+                    updated_paths.append(p)
 
         if updated_paths:
             self.console.print(

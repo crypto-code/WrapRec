@@ -3,15 +3,12 @@
 """
 WrapRec live dashboard: one page showing what ./run_baseline.sh / ./run_improved.sh are doing right now.
 
-Started automatically by both run scripts (scripts/start_dashboard.sh); it can also run on its own:
+Started automatically by both run scripts; it can also run on its own:
     python scripts/dashboard.py [--port 8765] [--host 127.0.0.1] [--live_dir reports/live]
 (--port is the first port tried; a busy one is skipped and the next is used, until one is free)
 
-It is a read-only viewer (python standard library only). Training processes write <live_dir>/state.json
-(src/utils/live_state.py); this server streams it, together with the stored results in
-the stored results (reports/baseline_results.json and reports/<wrapper>_results.json, falling back to the legacy benchmark_history.json / the report
-tables baseline.md and <wrapper>_results.md), the saved model diagrams (reports/model_graphs.json) and the paired
-tests in reports/<wrapper>_significance.json, to
+It is a read-only viewer (Python standard library only). It reads the launcher queue and worker snapshots,
+or state.json for a standalone run. Live state, saved results, diagrams and significance tests are sent to
 scripts/dashboard.html over Server-Sent Events (the page falls back to polling /api/snapshot).
 
 Remote machine: ssh -L 8765:127.0.0.1:8765 <host>, then open http://127.0.0.1:8765.
@@ -30,8 +27,8 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPORTS = os.path.join(ROOT, "reports")
-sys.path.insert(0, os.path.join(ROOT, "src", "utils"))
-import results_store  # noqa: E402  (stdlib only, so the dashboard needs neither torch nor the repo's environment)
+sys.path.insert(0, os.path.join(ROOT, "src"))
+from utils import results_store  # noqa: E402  (stdlib only; no torch needed)
 METRIC_KEYS = ("recall@10", "recall@20", "recall@50", "ndcg@10", "ndcg@20", "ndcg@50", "precision@20", "map@20")
 
 
@@ -116,13 +113,15 @@ class Snapshot:
     def __init__(self, live_dir):
         self.live_dir = live_dir
         self.state_path = os.path.join(live_dir, "state.json")
+        self.manifest_path = os.path.join(live_dir, "run.json")
         self.history_path = os.path.join(REPORTS, "benchmark_history.json")  # legacy single file, still read
         self.graphs_path = os.path.join(REPORTS, "model_graphs.json")
         self._lock = threading.Lock()
         self._cache = {}  # wrapper -> (signature, version, doc); one entry per viewed wrapper
+        self._workers = {}  # shard path -> (mtime, last snapshot)
 
     def _inputs(self, wrapper):
-        paths = [self.state_path, self.history_path, self.graphs_path]
+        paths = [self.history_path, self.graphs_path]
         for mode in {"raw", wrapper or "raw"}:  # the stored results: history, <stem>.json, <stem>.md
             paths += [os.path.join(REPORTS, results_store.json_stem(mode) + ".json"),
                       os.path.join(REPORTS, results_store.stem(mode) + ".md")]
@@ -131,13 +130,67 @@ class Snapshot:
             paths.append(os.path.join(REPORTS, f"{wrapper.replace('+', '_')}_significance.json"))
         return paths
 
+    def _run_state(self, manifest, alive):
+        """Merge independently written cell snapshots in the launcher's queue order."""
+        queue, cells, active, stamps = [], {}, [], []
+        for job in manifest.get('queue', []):
+            key = job['key']
+            number = job.get('worker')
+            state = {}
+            if number is not None:
+                path = os.path.join(self.live_dir, 'workers', str(number), 'state.json')
+                stamp = mtime(path)
+                stamps.append((number, stamp))
+                cached = self._workers.get(path)
+                if cached is None or cached[0] != stamp:
+                    cached = self._workers[path] = (stamp, read_json(path, {}) or {})
+                state = cached[1]
+
+            result = state.get('cells', {}).get(key)
+            code = job.get('exit_code')
+            if (code is not None and code != 0) or (not alive and number is not None and not result and code is None):
+                status = 'failed'
+            elif result:
+                cells[key] = result
+                status = result.get('status_kind', 'done')
+            elif code == 0:
+                status = 'done'
+            elif number is not None:
+                status = 'running'
+                current = state.get('current') or {
+                    'key': key, 'dataset': job['dataset'], 'model': job['model'], 'phase': 'starting',
+                    'started': job['started'], 'curve': [], 'epoch': 0, 'batch': 0, 'total_epochs': '?',
+                }
+                active.append(dict(current, device=state.get('device')))
+            else:
+                status = 'pending'
+            queue.append({k: job[k] for k in ('key', 'dataset', 'model')} | {'status': status})
+
+        devices = dict.fromkeys(c['device'] for c in active if c['device'])
+        if not devices:
+            devices = dict.fromkeys(doc['device'] for _, doc in self._workers.values() if doc.get('device'))
+        state = {k: manifest[k] for k in ('session', 'started', 'wrapper', 'pid', 'jobs')}
+        state.update(queue=queue, cells=cells, active=active, current=active[0] if active else None,
+                     device=' / '.join(devices), finished=all('exit_code' in job for job in manifest['queue']))
+        return state, tuple(stamps)
+
     def get(self, wrapper=None):
         """-> (version, doc). The version changes whenever an input file changed (or the process liveness did)."""
         with self._lock:
-            state = read_json(self.state_path, {}) or {}
+            # Capture each timestamp before reading its file. If a writer replaces it
+            # during the read, the next poll still notices the newer timestamp.
+            stamp = mtime(self.manifest_path)
+            manifest = read_json(self.manifest_path) if stamp else None
+            if manifest:
+                alive = pid_alive(manifest['pid'])
+                state, shards = self._run_state(manifest, alive)
+                state_sig = (stamp, shards)
+            else:
+                state_sig = mtime(self.state_path)
+                state = read_json(self.state_path, {}) or {}
+                alive = pid_alive(state.get('pid'))
             wr = wrapper or state.get("wrapper") or "raw"
-            alive = pid_alive(state.get("pid")) if state else False
-            sig = (alive, tuple(mtime(p) for p in self._inputs(wr)))
+            sig = (alive, state_sig, tuple(mtime(p) for p in self._inputs(wr)))
             old = self._cache.get(wr)
             if old is None or old[0] != sig:
                 version = (old[1] + 1) if old else 1
@@ -268,7 +321,7 @@ def serve(args):
         sys.exit(f"no free port from {args.port} up")
     server.daemon_threads = True
     port = server.server_address[1]
-    with open(os.path.join(args.live_dir, "dashboard.pid"), "w") as f:  # read by scripts/start_dashboard.sh
+    with open(os.path.join(args.live_dir, "dashboard.pid"), "w") as f:  # read by scripts/run_queue.py
         f.write(f"{os.getpid()} {port}")
     print(f"WrapRec dashboard on http://{args.host}:{port}  (state: {args.live_dir})", flush=True)
 

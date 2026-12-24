@@ -14,6 +14,7 @@ import os
 import sys
 import argparse
 import itertools
+import json
 import traceback
 import yaml
 
@@ -23,7 +24,9 @@ SRC_DIR = os.path.join(CUR_DIR, 'src')
 if SRC_DIR not in sys.path:
     sys.path.insert(0, SRC_DIR)
 
-from utils.results_store import load_results, is_done, find_ckpt, recover_record, save_cell_record
+from utils.results_store import (checkpoint_locks, report_cell_lock, load_results,
+                                 is_done, find_ckpt, recover_record, save_cell_record)
+from utils.file_io import atomic_open
 from utils.device import device_label, resolve_device
 
 ALL_DATASETS = ['baby', 'sports', 'clothing', 'elec']
@@ -47,11 +50,19 @@ ALL_MODELS = ['BPR', 'LightGCN', 'LayerGCN', 'SELFCFED_LGN'] + MULTIMODAL_MODELS
 
 
 def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device):
-    """Paired test of one finished wrapped cell against its baseline. It runs to completion before the queue moves
-    on, so every finished cell has its verdict stored (reports/<wrapper>_significance.json, which feeds the
-    dashboard) before the next cell starts training. A failing test is logged and never stops the queue."""
+    """Score a cell now, or ask the parallel launcher to score it after training."""
     import subprocess
-    if find_ckpt(os.path.join(CUR_DIR, ckpt_dir), model, dataset, 'raw') is None:
+    ckpt_dir = os.path.join(CUR_DIR, ckpt_dir)
+    if find_ckpt(ckpt_dir, model, dataset, 'raw') is None or find_ckpt(ckpt_dir, model, dataset, wrapper) is None:
+        return
+    request = os.environ.get('CRAFT_DEFER_SIGNIFICANCE')
+    if request:
+        try:
+            with atomic_open(request) as stream:
+                json.dump(dict(wrapper=wrapper, model=model, dataset=dataset, checkpoint_dir=ckpt_dir,
+                               device=str(device)), stream)
+        except OSError as exc:
+            print(f'Could not queue significance for {model}/{dataset}: {exc}', file=sys.stderr)
         return
     try:
         log = open(os.path.join(live_dir, 'significance.log'), 'a')
@@ -60,7 +71,7 @@ def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device):
     with log:
         try:
             subprocess.run([sys.executable, os.path.join(CUR_DIR, 'scripts', 'eval_significance.py'), '--wrapper', wrapper,
-                            '-m', model, '-d', dataset, '--checkpoint_dir', os.path.join(CUR_DIR, ckpt_dir),
+                            '-m', model, '-d', dataset, '--checkpoint_dir', ckpt_dir,
                             '--device', str(device)],
                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)
         except OSError as e:
@@ -199,15 +210,13 @@ def main():
 
     # Reports are rewritten after every job, so an interrupted queue keeps its finished records
     report_name = 'baseline.md' if mode_tag == 'raw' else f"{mode_tag.replace('+', '_')}_results.md"
-    report_paths = {mode_tag: [os.path.join(CUR_DIR, 'reports', report_name)]}
+    reports_dir = os.path.join(CUR_DIR, 'reports')
+    report_paths = {mode_tag: [os.path.join(reports_dir, report_name)]}
     if args.report_file:
         report_paths[mode_tag].append(args.report_file)
 
-    # Stored results (the mode's own <baseline|wrapper>_results.json -> legacy benchmark_history.json -> the report's own table) mean a cell is
-    # already done: it is not retrained (--force_retrain does that), its result is just carried into the reports.
-    stored = load_results(os.path.join(CUR_DIR, 'reports'), mode_tag)
-
-    # Sequential Queue Execution
+    # A launcher schedules cells in separate processes. This also supports a
+    # sequential queue when main.py is called directly with several cells.
     failed_jobs = []
     for dataset_name, model_name in queue:
         cfg_dict = dict(base_config)
@@ -245,56 +254,54 @@ def main():
         if live:
             live.s['device'] = monitor.device_name
 
-        hist_rec = stored.get((dataset_name.lower(), model_name.lower()))
-        if not is_done(hist_rec) and not args.force_retrain:
-            hist_rec = recover_record(ckpt_dir, model_name, dataset_name, mode_tag) or hist_rec
-        if is_done(hist_rec) and not args.force_retrain:
-            src = {'json': 'results json', 'history': 'benchmark_history.json', 'report': 'report table', 'checkpoint folder': 'checkpoint folder', 'checkpoint': 'checkpoint (no results file)'}.get(hist_rec.get('_source'), 'stored')
-            monitor.console.print(f"\n[bold green]⏭ Skipping {model_name} on {dataset_name} ({mode_tag}): result already stored ({src}); --force_retrain to redo.[/bold green]")
-            monitor.render_single_job_result(hist_rec)
-            monitor.results_ledger.append(hist_rec)
-            if live:
-                live.cached(hist_rec)
-                if wrapper:
-                    run_significance(wrapper, model_name, dataset_name, ckpt_dir, live.dir, device)
-            continue
+        with report_cell_lock(reports_dir, model_name, dataset_name, mode_tag), \
+                checkpoint_locks(ckpt_dir, model_name, dataset_name, (mode_tag, config['feature_tag'])):
+            # Recheck cache state after taking the claim: another launcher may
+            # have finished this cell while we waited for it.
+            hist_rec = recovered = None
+            if not args.force_retrain:
+                hist_rec = load_results(reports_dir, mode_tag).get((dataset_name.lower(), model_name.lower()))
+                if not is_done(hist_rec):
+                    recovered = recover_record(ckpt_dir, model_name, dataset_name, mode_tag)
+                    hist_rec = recovered or hist_rec
+            if is_done(hist_rec):
+                src = {'json': 'results json', 'history': 'benchmark_history.json', 'report': 'report table', 'checkpoint folder': 'checkpoint folder', 'checkpoint': 'checkpoint (no results file)'}.get(hist_rec.get('_source'), 'stored')
+                monitor.console.print(f"\n[bold green]⏭ Skipping {model_name} on {dataset_name} ({mode_tag}): result already stored ({src}); --force_retrain to redo.[/bold green]")
+                monitor.render_single_job_result(hist_rec)
+                monitor.results_ledger.append(hist_rec)
+                if live:
+                    live.cached(hist_rec)
+                if recovered:
+                    monitor.export_html_markdown_report(report_paths, [recovered])
+                rec = hist_rec
+            else:
+                monitor.start_job(dataset=dataset_name, model=model_name, total_epochs=config['epochs'],
+                                  feature_mode=mode_tag)
+                try:
+                    quick_start(model=model_name, dataset=dataset_name, config_dict=config,
+                                save_model=not args.no_save_model, mg=args.mg, monitor=monitor)
+                except WrapperNotSupported as e:
+                    monitor.console.print(f"[yellow]SKIPPED {model_name} on {dataset_name}: {e}[/yellow]")
+                    monitor.finish_job(best_valid_score=0.0, best_test_result={}, best_epoch=0, status=f"SKIPPED ({e})")
+                except Exception as e:
+                    print(f"\n[ERROR running {model_name} on {dataset_name}]: {e}")
+                    traceback.print_exc()
+                    failed_jobs.append(f"{model_name}/{dataset_name}")
+                    monitor.finish_job(best_valid_score=0.0, best_test_result={}, best_epoch=0,
+                                       status=f"FAILED ({type(e).__name__})")
+                rec = monitor.results_ledger[-1]
+                if not args.no_save_model and is_done(rec):
+                    save_cell_record(ckpt_dir, rec)
+                monitor.export_html_markdown_report(report_paths, [rec])
 
-        monitor.start_job(dataset=dataset_name, model=model_name, total_epochs=config['epochs'],
-                          feature_mode=mode_tag)
-        try:
-            quick_start(
-                model=model_name,
-                dataset=dataset_name,
-                config_dict=config,
-                save_model=not args.no_save_model,
-                mg=args.mg,
-                monitor=monitor
-            )
-        except WrapperNotSupported as e:
-            monitor.console.print(f"[yellow]SKIPPED {model_name} on {dataset_name}: {e}[/yellow]")
-            monitor.finish_job(best_valid_score=0.0, best_test_result={}, best_epoch=0, status=f"SKIPPED ({e})")
-        except Exception as e:
-            print(f"\n[ERROR running {model_name} on {dataset_name}]: {e}")
-            traceback.print_exc()
-            failed_jobs.append(f"{model_name}/{dataset_name}")
-            monitor.finish_job(
-                best_valid_score=0.0,
-                best_test_result={},
-                best_epoch=0,
-                status=f"FAILED ({type(e).__name__})"
-            )
-        if not args.no_save_model:
-            monitor.export_html_markdown_report(report_paths)
-            rec = monitor.results_ledger[-1] if monitor.results_ledger else {}
-            if rec.get('model') == model_name and rec.get('dataset') == dataset_name and is_done(rec):
-                save_cell_record(ckpt_dir, rec)   # survives a cleaned reports/ folder
-            if live and wrapper and rec.get('model') == model_name and rec.get('dataset') == dataset_name \
-                    and rec.get('status') in ('✓ CONVERGED', '✓ COMPLETED'):
-                run_significance(wrapper, model_name, dataset_name, ckpt_dir, live.dir, device)
+        if live and wrapper and not args.no_save_model and rec.get('status') in ('✓ CONVERGED', '✓ COMPLETED'):
+            run_significance(wrapper, model_name, dataset_name, ckpt_dir, live.dir, device)
 
     # Render Final Rich Summary Table
     monitor.render_final_summary()
-    monitor.export_html_markdown_report(report_paths)
+    # Refresh projections for cached-only runs, or when an extra report was requested.
+    if args.report_file or all(is_done(r) and r.get('_source') for r in monitor.results_ledger):
+        monitor.export_html_markdown_report(report_paths)
 
     if failed_jobs:  # a failed job must not look like success to run_*.sh / CI
         print(f"[FAILED] {len(failed_jobs)} job(s): {', '.join(failed_jobs)}", file=sys.stderr)

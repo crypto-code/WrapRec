@@ -1,10 +1,9 @@
 # coding: utf-8
 """Live run state for the web dashboard (scripts/dashboard.py).
 
-The training process (one ``main.py`` per cell under run_*.sh) writes ``<live_dir>/state.json`` atomically after
-every epoch and about once a second inside an epoch; the dashboard server is a separate process that only reads
-it, so it keeps working across cells. Sessions are tied together by the ``CRAFT_SESSION`` / ``CRAFT_QUEUE``
-environment variables that ``run_*.sh --dashboard`` exports (a bare ``main.py --live`` starts a new session).
+Each training process writes its own ``<live_dir>/state.json`` after epochs and about once a second during an
+epoch. The launcher gives each cell a private live directory under the session; the dashboard merges these
+snapshots with the launcher queue. A standalone ``main.py --live`` writes a single session directly.
 
 Also builds the model diagram: a generic description of the wrapper stack and backbone read from the live module
 tree (``describe_model``), so a new wrapper shows up without extra code.
@@ -12,6 +11,8 @@ tree (``describe_model``), so a new wrapper shows up without extra code.
 import json
 import os
 import time
+
+from utils.file_io import atomic_open, file_lock
 
 REPORTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'reports')
 DEFAULT_DIR = os.path.join(REPORTS_DIR, 'live')
@@ -75,16 +76,15 @@ def remember_graph(dataset, model, tag, graph, path=GRAPHS_FILE):
     """Persist one cell's model diagram under ``"<dataset>/<model>|<tag>"`` so the dashboard can show it later, when
     the cell is skipped because its result is already stored. Best effort: never fails training."""
     try:
-        try:
-            with open(path, 'r', encoding='utf-8') as f:
-                store = json.load(f)
-        except (OSError, ValueError):
-            store = {}
-        store[f'{dataset}/{model}|{tag}'] = graph
-        tmp = path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(store, f, indent=1, sort_keys=True)
-        os.replace(tmp, path)
+        with file_lock(path + '.lock'):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    store = json.load(f)
+            except (OSError, ValueError):
+                store = {}
+            store[f'{dataset}/{model}|{tag}'] = graph
+            with atomic_open(path) as f:
+                json.dump(store, f, indent=1, sort_keys=True)
     except OSError:
         pass
 
@@ -125,11 +125,9 @@ class LiveState:
             return
         self._last_write = now
         self.s['updated'] = now
-        tmp = self.path + '.tmp'
         try:
-            with open(tmp, 'w', encoding='utf-8') as f:
+            with atomic_open(self.path) as f:
                 json.dump(self.s, f)
-            os.replace(tmp, self.path)
         except OSError:  # the live folder is scratch and may be gone (dashboard closed): training must go on
             pass
 
@@ -208,7 +206,7 @@ class LiveState:
             tag = (self.s.get('wrapper') or 'raw')
             path = os.path.join(self.curves, f"{record['model']}-{record['dataset']}-{tag}.json")
             try:
-                with open(path, 'w', encoding='utf-8') as f:
+                with atomic_open(path) as f:
                     json.dump({'curve': c['curve'], 'graph': c.get('graph'), 'terms': c.get('terms')}, f)
             except Exception:
                 pass

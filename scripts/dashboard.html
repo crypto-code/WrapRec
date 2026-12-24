@@ -174,10 +174,7 @@ function verdict(key, metric) {
 const isDone = st => /CONVERGED|COMPLETED/.test(st || "");
 function queueItems() {
   const q = (snap.state.queue || []).slice();
-  const known = new Set(q.map(x => x.key));
-  if (snap.wrapper !== snap.state.wrapper || !q.length) {  // another wrapper's stored results, or no run yet: list the stored cells
-    for (const k of Object.keys(snap.wrapper === "raw" ? snap.baseline : snap.results)) if (!known.has(k)) q.push({ key: k, dataset: k.split("/")[0], model: k.split("/")[1], status: "done", stored: true });
-  }
+  if (!q.length) for (const k of Object.keys(snap.wrapper === "raw" ? snap.baseline : snap.results)) q.push({ key: k, dataset: k.split("/")[0], model: k.split("/")[1], status: "done", stored: true });
   return q;
 }
 
@@ -197,6 +194,7 @@ function renderHeader() {
 function qIcon(s) { return { pending: '<span class="mut">○</span>', running: '<span class="spin"></span>', done: '<span class="good">✓</span>', failed: '<span class="bad">✗</span>', skipped: '<span class="mut">⊘</span>' }[s] || "○"; }
 function renderQueue() {
   const q = queueItems(), done = q.filter(x => ["done", "failed", "skipped"].includes(x.status)).length;
+  const active = new Map(activeCells().map(c => [c.key, c]));
   const byDs = {};
   q.forEach(x => (byDs[x.dataset] = byDs[x.dataset] || []).push(x));
   const run = snap.wrapper !== "raw";
@@ -205,8 +203,10 @@ function renderQueue() {
     h += `<div class="q-ds">${esc(ds)}</div><div class="q-grp">`;
     for (const x of byDs[ds]) {
       let dl = "";
-      const rec = recFor(x.key), b = snap.baseline[x.key];
-      if (x.status === "done" && rec) {
+      const rec = snap.wrapper === snap.state.wrapper || x.stored ? recFor(x.key) : null, b = snap.baseline[x.key];
+      const live = active.get(x.key);
+      if (live) dl = live.phase === "starting" ? "starting" : live.phase === "eval" ? "evaluating" : `epoch ${live.epoch}`;
+      else if (x.status === "done" && rec) {
         if (run && b) { const r = (rec["recall@20"] - b["recall@20"]) / Math.max(b["recall@20"], 1e-12); dl = `<span class="${r >= 0 ? "good" : "bad"}">${r >= 0 ? "▲" : "▼"} ${pct(r).slice(1)}</span>`; }
         else dl = f4(rec["recall@20"]);
       } else if (x.status === "skipped") dl = '<span class="mut">skipped</span>';
@@ -221,7 +221,12 @@ function renderQueue() {
 }
 
 // ------------------------------------------------------------------ now card
-function current() { return snap.state.current; }
+function activeCells() { return snap.state.active || (snap.state.current ? [snap.state.current] : []); }
+function current() {
+  if (snap.wrapper !== snap.state.wrapper) return null;
+  const cells = activeCells();
+  return (view.cell ? cells.find(c => c.key === view.cell) : cells[0]) || null;
+}
 function synthGraph(key) {  // structure only (no parameter counts): the wrapper stack read from src/wrappers + the backbone's name
   return { levels: snap.static_levels || [], backbone: { name: key.split("/")[1], params: null, features: {} }, total_params: null, static: true };
 }
@@ -253,12 +258,13 @@ function storedCard() {  // the inspected cell's stored result (a skipped cell n
 }
 function renderNow() {
   const st = snap.state, c = current();
+  const active = activeCells().length;
   let h = "";
   const stalled = c && !snap.alive;
   if (!st.session) h = `<div class="empty" style="padding:14px">${inspected() ? "No run in progress. Showing stored results." : "Waiting for a run..."}<br>Start <code>./run_baseline.sh</code> or <code>./run_improved.sh --wrapper trivial</code>.</div>` + storedCard();
   else if (!c) {
     const nPend = (st.queue || []).filter(x => x.status === "pending").length;
-    h = `<h2><span>Now training</span></h2><div class="banner">${st.finished ? "✓ Run finished." : nPend ? "Between cells... the next one starts shortly." : "Idle."}${snap.alive ? "" : ' <span class="mut">(training process is not running)</span>'}</div>` + storedCard();
+    h = `<h2><span>Now training</span></h2><div class="banner">${st.finished ? "✓ Run finished." : active ? `${active} running. Select a cell in the queue for live progress.` : nPend ? "Between cells... the next one starts shortly." : "Idle."}${snap.alive ? "" : ' <span class="mut">(training process is not running)</span>'}</div>` + storedCard();
   } else {
     const done = Math.max(0, c.epoch - 1) + (c.total_batches ? c.batch / c.total_batches : 0);
     const el = (snap.server_time - c.started);
@@ -266,7 +272,7 @@ function renderNow() {
     const since = best ? c.curve[c.curve.length - 1].epoch - best.epoch : 0;
     const b = snap.baseline[c.key], bt = b?.["recall@20"], cur = c.best_test?.["recall@20"];
     const rel = bt && cur != null ? (cur - bt) / bt : null;
-    h = `<h2><span>Now training</span><span>${stalled ? '<span class="bad">● process not running</span>' : c.phase === "eval" ? "● evaluating" : "● training"}</span></h2>
+    h = `<h2><span>Now training${st.jobs > 1 ? ` · ${active}/${st.jobs} active` : ""}</span><span>${stalled ? '<span class="bad">● process not running</span>' : c.phase === "eval" ? "● evaluating" : c.phase === "starting" ? "● starting" : "● training"}</span></h2>
       <div class="title"><span>${esc(c.model)}</span><span class="mut">on</span><span>${esc(c.dataset)}</span>
       <span class="chip ${st.wrapper === "raw" ? "raw" : "wrap"}">${st.wrapper === "raw" ? "raw backbone" : esc(st.wrapper)}</span></div>
       <div class="bar" style="margin:10px 0 2px"><i style="width:${c.total_batches ? 100 * c.batch / c.total_batches : 0}%"></i></div>
@@ -416,23 +422,25 @@ function sigCell(key, metric) {
 }
 function renderResults() {
   const wr = snap.wrapper, isRun = wr !== "raw", c = current();
+  const active = new Map((wr === snap.state.wrapper ? activeCells() : []).map(worker => [worker.key, worker]));
   const items = queueItems();
-  const dss = [...new Set([...items.map(x => x.dataset), ...Object.keys(snap.baseline).map(k => k.split("/")[0])])];
+  const stored = [...Object.keys(snap.baseline), ...Object.keys(snap.results)];
+  const dss = [...new Set([...items.map(x => x.dataset), ...stored.map(k => k.split("/")[0])])];
   if (!dss.length) { put("results", '<div class="empty">No stored results yet.</div>'); put("dstabs", ""); return; }
   if (!view.ds || !dss.includes(view.ds)) view.ds = (c && dss.includes(c.dataset)) ? c.dataset : dss[0];
   put("dstabs", dss.map(d => `<span class="tab ${d === view.ds ? "on" : ""}" data-ds="${esc(d)}">${esc(d)}</span>`).join(""));
   $("#restitle").textContent = isRun ? `${wr} vs baseline (test split)` : "Baseline results (test split)";
   const models = new Set(items.filter(x => x.dataset === view.ds).map(x => x.model));
-  Object.keys(snap.baseline).filter(k => k.startsWith(view.ds + "/")).forEach(k => models.add(k.split("/")[1]));
+  stored.filter(k => k.startsWith(view.ds + "/")).forEach(k => models.add(k.split("/")[1]));
   const order = [...models];
   let nb = 0, nw = 0, nn = 0, np = 0, tot = 0;
   let rows = "";
   for (const m of order) {
-    const key = view.ds + "/" + m, b = snap.baseline[key], rec = recFor(key), live = c && c.key === key && snap.wrapper === snap.state.wrapper;
-    const w = live && c.best_test ? { "recall@20": c.best_test["recall@20"], "ndcg@20": c.best_test["ndcg@20"], status: "training" } : rec;
+    const key = view.ds + "/" + m, b = snap.baseline[key], rec = recFor(key), live = active.get(key);
+    const w = live?.best_test || rec;
     const cellsFor = metric => {
       const bv = b?.[metric], wv = w?.[metric];
-      if (!isRun) return `<td>${f4(bv)}</td>`;
+      if (!isRun) return `<td>${f4(live?.best_test?.[metric] ?? bv)}</td>`;
       const r = bv && wv != null ? (wv - bv) / bv : null;
       return `<td>${f4(bv)}</td><td>${live && w ? "<span class='mut'>" + f4(wv) + "</span>" : f4(wv)}</td><td>${r == null ? "-" : `<span class="${r >= 0 ? "good" : "bad"}">${r >= 0 ? "▲" : "▼"} ${pct(r).slice(1)}</span>`}</td>`;
     };

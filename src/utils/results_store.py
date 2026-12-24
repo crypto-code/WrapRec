@@ -20,8 +20,12 @@ Checkpoints are kept per mode: ``saved/baseline/`` for the raw backbones, ``save
 (``+`` -> ``_``); see ``ckpt_file`` / ``find_ckpt``.
 """
 import json
+from contextlib import ExitStack, contextmanager
+from hashlib import sha256
 import os
 import re
+
+from utils.file_io import atomic_open, file_lock
 
 OK_STATUS = ('✓ CONVERGED', '✓ COMPLETED')
 _CELL = re.compile(r'<td[^>]*>(.*?)</td>', re.S)
@@ -57,6 +61,26 @@ def ckpt_file(root, model, dataset, mode, kind='best'):
     (``kind`` = ``best`` or the mid-run ``latest``). The mode stays in the file name so a file moved elsewhere is
     still self-describing."""
     return os.path.join(root, ckpt_subdir(mode), f"{model}-{dataset}-{mode_of(mode)}-{kind}.pth")
+
+
+def _cell_lock_path(root, artifact, model, dataset):
+    key = json.dumps([artifact.lower(), model.lower(), dataset.lower()]).encode()
+    return os.path.join(root, '.locks', sha256(key).hexdigest() + '.lock')
+
+
+def report_cell_lock(root, model, dataset, mode):
+    """Protect one report cell even when workers use different checkpoint roots."""
+    return file_lock(_cell_lock_path(root, 'report:' + json_stem(mode), model, dataset))
+
+
+@contextmanager
+def checkpoint_locks(root, model, dataset, modes):
+    """Keep checkpoint writes and paired readers from overlapping for these arms."""
+    paths = {_cell_lock_path(root, 'checkpoint:' + mode_of(mode), model, dataset) for mode in modes}
+    with ExitStack() as stack:
+        for path in sorted(paths):
+            stack.enter_context(file_lock(path))
+        yield
 
 
 def find_ckpt(root, model, dataset, mode, kind='best'):
@@ -100,10 +124,8 @@ def save_cell_record(root, record):
     if not os.path.isdir(os.path.dirname(path)):
         return None
     rec = {k: v for k, v in record.items() if not k.startswith('_')}
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
+    with atomic_open(path) as f:
         json.dump(rec, f, indent=2)
-    os.replace(tmp, path)
     return path
 
 
@@ -222,8 +244,6 @@ def save_mode_json(reports_dir, mode, records):
     if not rows:
         return None
     path = os.path.join(reports_dir, json_stem(mode) + '.json')
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
+    with atomic_open(path) as f:
         json.dump(sorted(rows, key=lambda r: (r['dataset'].lower(), r['model'].lower())), f, indent=2)
-    os.replace(tmp, path)
     return path

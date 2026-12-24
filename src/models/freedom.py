@@ -81,7 +81,7 @@ class FREEDOM(GeneralRecommender):
                 del text_adj
                 del image_adj
             if use_cache:
-                torch.save(self.mm_adj.cpu(), mm_adj_file)
+                self.save_graph_cache(mm_adj_file, self.mm_adj.cpu())
             self.mm_adj = self.sparse_adj_to_device(self.mm_adj)
 
     def get_norm_adj_mat(self):
