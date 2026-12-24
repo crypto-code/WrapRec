@@ -40,9 +40,9 @@ $f_j$ is the item train count. When $z_B^\top z_B\le 10^{-6}$, `orth_project` ke
 
 ## Implementation
 
-`__init__(config, dataloader, backbone)` reads at least one modality table from the backbone. It uses the train matrix for counts and membership, and re-reads the file's train rows for `[U, history]` [histories](../DATA_PIPELINE.md#histories-for-content-scorers). User conditioning uses `backbone.user_tables()` when available, and `_validation` reads validation positives only for automatic blend selection.
+`__init__(config, dataloader, backbone)` reads at least one [backbone or dataset feature table](../WRAPPERS.md#read-or-change-backbone-inputs) for the scorer. Feature injection is available only if the backbone exposes modality inputs. ROAR uses the train matrix for counts and membership, and re-reads the file's train rows for `[U, history]` [histories](../DATA_PIPELINE.md#histories-for-content-scorers). User conditioning uses `backbone.user_tables()` when available, and `_validation` reads validation positives only for automatic blend selection.
 
-[`_push`](../../src/wrappers/roar.py#L234-L236) evaluates `self.injector(self.lat()[1])` to install $X'_m$ with $h$ as input, reusing the projected features across evaluation batches. During loss evaluation, `_new_step` first masks the positive and samples history dropout; user-table reads are intercepted by [`UserDelta`](../../src/wrappers/roar.py#L55-L69). [`_fuse`](../../src/wrappers/roar.py#L299-L306) implements the residual equation:
+[`_push`](../../src/wrappers/roar.py#L236-L238) evaluates `self.injector(self.lat()[1])` to install $X'_m$ with $h$ as input, reusing the projected features across evaluation batches. During loss evaluation, `_new_step` first masks the positive and samples history dropout; user-table reads are intercepted by [`UserDelta`](../../src/wrappers/roar.py#L56-L70). [`_fuse`](../../src/wrappers/roar.py#L301-L308) implements the residual equation:
 
 ```python
 g, n_u = self._scorer(users)

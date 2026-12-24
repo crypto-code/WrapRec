@@ -69,6 +69,7 @@ from . import register_wrapper
 from .base import GeneralRecommenderWrapper
 from .modules.common import TrainSet, contains_sorted, rowz, validation_pairs, validation_recall
 from .modules.content import ContentCode
+from .modules.features import MISSING_SCORER_FEATURES, has_scorer_features, load_scorer_features
 from .modules.gate_ssm import BehaviorCluster, ContentGateSSM
 from .modules.history import train_histories, valid_positives
 from .modules.pseudo_user import PrototypeBank
@@ -92,8 +93,8 @@ class ChaseWrapper(GeneralRecommenderWrapper):
 
     @classmethod
     def supports(cls, backbone, config):
-        if not any(v is not None for v in backbone.modal_features.values()):
-            return False, f'{cls.tag} needs at least one modality feature tensor'
+        if not has_scorer_features(backbone, config):
+            return False, MISSING_SCORER_FEATURES
         if config['use_neg_sampling'] and config['use_full_sampling']:
             return False, f'{cls.tag} needs user and positive item IDs in each training batch'
         return True, ''
@@ -116,7 +117,7 @@ class ChaseWrapper(GeneralRecommenderWrapper):
         dim = int(hp('dim', 256))
 
         # ---- scorer: content code -> content-only SSM -> bilinear gate ----------------
-        self.content = ContentCode(backbone.modal_features, shared=int(hp('shared_dim', 1024)), dim=dim,
+        self.content = ContentCode(load_scorer_features(backbone, config), shared=int(hp('shared_dim', 1024)), dim=dim,
                                    rotate=_flag(hp('rotate', 1)))
         self.gate = ContentGateSSM(dim, kind=str(hp('encoder', 'mamba')).lower(), inner=int(hp('inner', 128)),
                                    state=int(hp('state', 8)))

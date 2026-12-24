@@ -34,7 +34,7 @@ WrapRec uses IDs as array indices and determines `U` and `N` as the respective m
 | `image_feat.npy` | `v` | `[N, 4096]` CNN features |
 | `text_feat.npy` | `t` | `[N, 384]` Sentence-BERT features |
 
-Use numeric arrays with one row per item. Row `j` must describe `itemID=j` in the interaction file, including item `0`; there is no extra padding row. Backbones load present tables as floating PyTorch tensors when `is_multimodal_model` is true and `end2end` is false. An absent modality is `None`; a feature-using backbone needs at least one table and may require particular modalities. A wrapper should infer widths from the [backbone's effective features](WRAPPERS.md#read-or-change-backbone-inputs).
+Use numeric arrays with one row per item. Row `j` must describe `itemID=j` in the interaction file, including item `0`; there is no extra padding row. Backbones load present tables as floating PyTorch tensors when `is_multimodal_model` is true and `end2end` is false. An absent modality is `None`; a feature-using backbone needs at least one table and may require particular modalities. Built-in content scorers can also read the configured tables directly when wrapping an ID-only backbone. See the [wrapper feature inputs](WRAPPERS.md#read-or-change-backbone-inputs) for the distinction.
 
 Use `--text_feature_file` or `--vision_feature_file` to select other filenames under the dataset folder. Keep item rows aligned even when the width changes. See [configuration](CLI_REFERENCE.md#configuration) for path overrides and [result reuse](RESULTS.md#repeat-or-resume-a-run) before rerunning with new files.
 

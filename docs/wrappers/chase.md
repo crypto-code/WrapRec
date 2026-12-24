@@ -36,16 +36,16 @@ At evaluation, use the full stored train history. For a user with visible histor
 
 ## Implementation
 
-`__init__(config, dataloader, backbone)` requires at least one modality feature table, `dataloader.inter_matrix()` for train membership/counts, and the `.inter` file for [padded train histories](../DATA_PIPELINE.md#histories-for-content-scorers) (`hseq: [U, L]`, `-1` pad). User replacement uses `backbone.user_tables()` if supported. With `wrapper_c=auto`, the post-epoch hook separately reads split `1` for validation positives.
+`__init__(config, dataloader, backbone)` takes at least one item modality from the [backbone or the prepared dataset](../WRAPPERS.md#read-or-change-backbone-inputs), `dataloader.inter_matrix()` for train membership/counts, and the `.inter` file for [padded train histories](../DATA_PIPELINE.md#histories-for-content-scorers) (`hseq: [U, L]`, `-1` pad). User replacement uses `backbone.user_tables()` if supported. With `wrapper_c=auto`, the post-epoch hook separately reads split `1` for validation positives.
 
-The bilinear and frequency terms are the [`_heads`, `_lam`, and `_scores`](../../src/wrappers/chase.py#L201-L217) path (`h: [N, d]`, `sigma` and `w: [B, d]`):
+The bilinear and frequency terms are the [`_heads`, `_lam`, and `_scores`](../../src/wrappers/chase.py#L202-L218) path (`h: [N, d]`, `sigma` and `w: [B, d]`):
 
 ```python
 def _scores(self, sigma, w, h):
     return (h @ (sigma * w).T).T * self._lam()[None, :]
 ```
 
-In [`calculate_loss`](../../src/wrappers/chase.py#L263-L319), `keep1` and `keep2` control visibility, `ok` marks rows with history in the primary view, and `bad` masks other seen candidates. These lines turn the batch scores into $L_{\mathrm{ce}}$ (`cand` places the positive in column zero):
+In [`calculate_loss`](../../src/wrappers/chase.py#L264-L320), `keep1` and `keep2` control visibility, `ok` marks rows with history in the primary view, and `bad` masks other seen candidates. These lines turn the batch scores into $L_{\mathrm{ce}}$ (`cand` places the positive in column zero):
 
 ```python
 bad = self.train_set.contains(users, cand)
@@ -55,7 +55,7 @@ ce = F.cross_entropy(logits, torch.zeros(B, dtype=torch.long, device=dev), reduc
 terms.append(self.ce_weight * (ce * ok).sum() / denom)
 ```
 
-[`_select_c`](../../src/wrappers/chase.py#L358-L382) tests a grid of `[0, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8]` for Recall@20 on up to `c_users` users with validation positives, with train items masked. Switching from the previous coefficient requires exceeding its recall by `c_hyst` relative; a nonzero coefficient must also reach at least `(1 + c_margin)` times the recall at zero. The chosen value is stored in the persistent `c_val` buffer. [`_blend`](../../src/wrappers/chase.py#L328-L332) applies it at scoring time.
+[`_select_c`](../../src/wrappers/chase.py#L359-L383) tests a grid of `[0, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8]` for Recall@20 on up to `c_users` users with validation positives, with train items masked. Switching from the previous coefficient requires exceeding its recall by `c_hyst` relative; a nonzero coefficient must also reach at least `(1 + c_margin)` times the recall at zero. The chosen value is stored in the persistent `c_val` buffer. [`_blend`](../../src/wrappers/chase.py#L329-L333) applies it at scoring time.
 
 | Method | Input -> output or effect |
 | --- | --- |

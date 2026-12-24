@@ -39,6 +39,7 @@ from . import register_wrapper
 from .base import GeneralRecommenderWrapper
 from .modules.common import TrainSet, contains_sorted, kl_distill, rowz, validation_pairs, validation_recall
 from .modules.content import ContentCode
+from .modules.features import MISSING_SCORER_FEATURES, has_scorer_features, load_scorer_features
 from .modules.history import train_histories, valid_positives
 from .modules.injector import FeatureInjector
 from .modules.graph_state import FeatureGraphState
@@ -77,8 +78,8 @@ class RoarWrapper(FeatureGraphState, GeneralRecommenderWrapper):
 
     @classmethod
     def supports(cls, backbone, config):
-        if not any(v is not None for v in backbone.modal_features.values()):
-            return False, 'roar needs modality features'
+        if not has_scorer_features(backbone, config):
+            return False, MISSING_SCORER_FEATURES
         if config['use_neg_sampling'] and config['use_full_sampling']:
             return False, 'roar needs user and positive item IDs in each training batch'
         return True, ''
@@ -97,7 +98,7 @@ class RoarWrapper(FeatureGraphState, GeneralRecommenderWrapper):
         if config['wrapper_wd'] is None:
             config['wrapper_wd'] = 1e-4
 
-        feats = backbone.modal_features
+        backbone_feats = backbone.modal_features
         dim, shared = int(hp('dim', 256)), int(hp('shared_dim', 1024))
         self.has_params = any(p.requires_grad for p in backbone.parameters())
         self.hist_dropout = float(hp('hist_dropout', 0.2))
@@ -109,15 +110,16 @@ class RoarWrapper(FeatureGraphState, GeneralRecommenderWrapper):
         self.refresh = int(hp('graph_refresh', 5))
         self.c_every, self.c_users = max(1, int(hp('c_every', 1))), int(hp('c_users', 4096))
 
-        self.content = ContentCode(feats, shared=shared, dim=dim, rotate=_flag(hp('rotate', 1)))
+        self.content = ContentCode(load_scorer_features(backbone, config), shared=shared, dim=dim,
+                                   rotate=_flag(hp('rotate', 1)))
         self.scorer = ResidualScorer(self.content.keys, shared, dim, rank=int(hp('score_rank', 64)))
         self.pu = PseudoUser(self.n_items, dim, kind=str(hp('encoder', 'mamba')).lower(),
                              inner=int(hp('mamba_inner', 128)), state=int(hp('mamba_state', 8)),
                              protos=int(hp('protos', 128)), proto_dim=int(hp('proto_dim', 64)),
                              tau=float(hp('proto_tau', 1.0)))
         self.injector = None
-        if _flag(hp('inject', 1)) and self.has_params:
-            self.injector = FeatureInjector(feats, rank=int(hp('inject_rank', 64)), cond_dim=dim)
+        if _flag(hp('inject', 1)) and self.has_params and any(v is not None for v in backbone_feats.values()):
+            self.injector = FeatureInjector(backbone_feats, rank=int(hp('inject_rank', 64)), cond_dim=dim)
             # Install the identity slots before the optimizer or strict checkpoint load.
             self.backbone.set_modal_features({k: self.injector.raw(k) for k in self.injector.keys})
 

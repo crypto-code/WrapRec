@@ -5,6 +5,7 @@ from . import register_wrapper
 from .base import GeneralRecommenderWrapper
 from .content_head import ContentHead
 from .modules.common import rowz
+from .modules.features import MISSING_SCORER_FEATURES, has_scorer_features, load_scorer_features
 
 
 class HeadWrapper(GeneralRecommenderWrapper):
@@ -12,15 +13,15 @@ class HeadWrapper(GeneralRecommenderWrapper):
 
     @classmethod
     def supports(cls, backbone, config):
-        if not any(v is not None for v in backbone.modal_features.values()):
-            return False, 'the content head needs at least one item modality'
+        if not has_scorer_features(backbone, config):
+            return False, MISSING_SCORER_FEATURES
         if not config['use_neg_sampling'] or config['use_full_sampling']:
             return False, 'the content head needs (user, positive, negative) training batches'
         return True, ''
 
     def __init__(self, config, dataloader, backbone):
         super().__init__(config, dataloader, backbone)
-        self.head = ContentHead(backbone.modal_features, dataloader.inter_matrix(form='coo'),
+        self.head = ContentHead(load_scorer_features(backbone, config), dataloader.inter_matrix(form='coo'),
                                 self.n_users, self.n_items, self.device,
                                 dim=int(self.hp('head_dim', 64)), tau=float(self.hp('head_tau', 0.1)))
 

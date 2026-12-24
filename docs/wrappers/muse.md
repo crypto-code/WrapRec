@@ -19,7 +19,7 @@ The student standardizes over the catalog with detached row statistics, and $\ep
 
 ## Implementation
 
-`__init__(config, dataloader, backbone)` uses the same modality tables, train matrix, histories, and optional user tables as CHASE. `_extra_terms` runs after the backbone loss, so student scores can use the representation the backbone already computed. The distillation path uses the existing train-set mask and needs a student score computation that carries gradients.
+`__init__(config, dataloader, backbone)` uses the same modality tables, train matrix, histories, and optional user tables as CHASE. If the backbone is ID-only (such as BPR), MUSE reads the [dataset's feature tables](../DATA_PIPELINE.md#item-feature-files) for its content scorer. At least one modality must be present. `_extra_terms` runs after the backbone loss, so student scores can use the representation the backbone already computed. The distillation path uses the existing train-set mask and needs a student score computation that carries gradients.
 
 [`_extra_terms`](../../src/wrappers/muse.py#L53-L64) maps $g$, $S_B$, and $V$ to `g`, `student`, and `ok`:
 
@@ -52,5 +52,5 @@ In addition to the [CHASE settings](chase.md#configuration):
 | `wrapper_kd_floor` | `1.0` | Student row-standardization floor $\epsilon_s$; the teacher uses `wrapper_g_floor`. |
 
 ```bash
-./run_improved.sh --wrapper muse -m VBPR -d baby --cfg wrapper_user=none wrapper_kd_weight=0.5
+./run_improved.sh --wrapper muse -m BPR -d baby --device auto --no-dashboard
 ```

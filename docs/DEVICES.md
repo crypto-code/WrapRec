@@ -43,6 +43,6 @@ python scripts/check_devices.py --device mps
 python scripts/check_devices.py --device mps --data-dir data --dataset baby --steps 1 --baselines-only
 ```
 
-The second command uses the full Baby tables, linked into a temporary directory so graph caches and checkpoints from existing experiments stay separate. All 21 baseline models passed this check on the Intel Radeon Pro 5500M with PyTorch 2.2.2 and NumPy 1.26.4. On the demo dataset, all 21 completed a full epoch through the trainer; the cross-product smoke test passed 151 supported wrapper/stack cases and skipped 38 incompatible combinations. These are functional checks rather than full runs to convergence.
+The second command uses the full Baby tables, linked into a temporary directory so graph caches and checkpoints from existing experiments stay separate. All 21 baseline models and BPR with MUSE passed short train/score/reload checks on full Baby on the Intel Radeon Pro 5500M with PyTorch 2.2.2 and NumPy 1.26.4. On the demo dataset, all 21 baselines completed a full epoch through the trainer. These are functional checks rather than full runs to convergence.
 
 Sampled live MPS tensor allocations during short Baby smoke cycles (one initial training batch of 512, evaluation batches of 64, reload and a resumed step): BPR **38 MiB**, MGCN **729 MiB**, VBPR + Adapter **1,028 MiB**. These are sampled tensor-memory peaks, not the GPU driver's total reserved memory or full-dataset training requirements.
