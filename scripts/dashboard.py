@@ -30,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPORTS = os.path.join(ROOT, "reports")
 sys.path.insert(0, os.path.join(ROOT, "src"))
 from utils import results_store  # noqa: E402  (stdlib only; no torch needed)
+from utils.significance import has_paired_scores, report_mismatch
 
 METRIC_KEYS = (
     "recall@10",
@@ -311,7 +312,9 @@ class Snapshot:
                 for r in results_store.load_results(REPORTS, mode).values()
             }
 
-        sig = {}
+        baseline = index('raw')
+        results = index(wr) if wr != 'raw' else {}
+        sig, sig_issues = {}, {}
         if wr != "raw":
             raw = (
                 read_json(
@@ -320,15 +323,19 @@ class Snapshot:
                 )
                 or {}
             )
-            for (
-                k,
-                c,
-            ) in (
-                raw.items()
-            ):  # store keys are "Model/dataset"; the page keys cells "dataset/Model"
-                sig[f"{c['dataset']}/{c['model']}"] = {
-                    m: c.get(m) for m in ("recall@20", "ndcg@20")
-                }
+            for c in raw.values():
+                if c.get('split', 'test') != 'test':
+                    continue
+                key = f"{c['dataset']}/{c['model']}"
+                wrapped = results.get(key)
+                if wr == state.get('wrapper'):
+                    wrapped = (state.get('cells', {}).get(key) or {}).get('record') or wrapped
+                if not has_paired_scores(c):
+                    sig_issues[key] = {'status': c.get('status'), 'reason': c.get('reason')}
+                elif reason := report_mismatch(c, baseline.get(key), wrapped):
+                    sig_issues[key] = {'status': 'report_mismatch', 'reason': reason}
+                else:
+                    sig[key] = {m: c[m] for m in ('recall@20', 'ndcg@20')}
         graphs = {
             k.split("|")[0]: g
             for k, g in (read_json(self.graphs_path, {}) or {}).items()
@@ -339,9 +346,10 @@ class Snapshot:
             "wrapper": wr,
             "alive": alive,
             "modes": modes,
-            "baseline": index("raw"),
-            "results": index(wr) if wr != "raw" else {},
+            "baseline": baseline,
+            "results": results,
             "significance": sig,
+            "significance_issues": sig_issues,
             "graphs": graphs,
             "static_levels": static_levels(
                 wr, static_wrappers()

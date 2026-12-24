@@ -23,6 +23,7 @@ import os
 import sys
 import json
 import argparse
+from html import escape
 import time
 import numpy as np
 import torch
@@ -34,14 +35,14 @@ for _p in (os.path.join(CUR_DIR, "src"), CUR_DIR):
         sys.path.insert(0, _p)
 
 from utils.ui_monitor import html_table, report_header, delta_cell, H, C, COLORS, GROUP_BG  # noqa: E402
-from utils.results_store import checkpoint_locks, ckpt_file, ckpt_subdir, find_ckpt, load_state_strict  # noqa: E402
+from utils.results_store import OK_STATUS, checkpoint_locks, ckpt_file, ckpt_subdir, find_ckpt, load_results, load_state_strict
 from utils.device import device_label, evaluation_batch_size, resolve_device
 from utils.file_io import atomic_open, file_lock
+from utils.significance import METRICS, has_paired_scores, metric_differences, report_mismatch, reported_epoch
 
 ALL_DATASETS = ["baby", "clothing", "sports", "elec"]
 TOPKS = (10, 20, 50)
 PER_USER_DIR = os.path.join(CUR_DIR, "saved", "per_user")  # evaluation dumps live with the checkpoints
-METRICS = ("recall@20", "ndcg@20")
 ALPHA = 0.05
 
 
@@ -84,7 +85,29 @@ def _resolve_data_dir(data_dir):
     return os.path.realpath(root)
 
 
-def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, data_dir=None):
+class EvaluationMismatch(ValueError):
+    def __init__(self, status, message):
+        self.status = status
+        super().__init__(message)
+
+
+def _check_best_checkpoint(tag, best_epoch, test_metrics, record, *, epoch=None):
+    if best_epoch is not None and epoch is not None and int(epoch) + 1 != int(best_epoch):
+        raise EvaluationMismatch('checkpoint_mismatch', f'{tag}: weights are from epoch {int(epoch) + 1}, '
+                                 f'but the checkpoint metadata selects epoch {best_epoch}.')
+    if not record:
+        return
+    expected_epoch = reported_epoch(record)
+    if expected_epoch is not None and best_epoch is not None and expected_epoch != int(best_epoch):
+        raise EvaluationMismatch('checkpoint_mismatch', f'{tag}: report selects epoch {expected_epoch}, '
+                                 f'but the best checkpoint is epoch {best_epoch}.')
+    differences = metric_differences(record, test_metrics)
+    if differences:
+        raise EvaluationMismatch('checkpoint_mismatch', f'{tag}: checkpoint test metrics do not match the report: '
+                                 f'{", ".join(differences)}.')
+
+
+def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, data_dir=None, expected_result=None):
     """Rebuild from saved model settings and the current evaluation data directory."""
     from utils.configurator import Config
     from utils.utils import build_model, init_seed
@@ -95,6 +118,8 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, da
     if not os.path.exists(path):
         raise FileNotFoundError(path)
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    _check_best_checkpoint(tag, ckpt.get('best_epoch'), ckpt.get('best_test_upon_valid', {}),
+                           expected_result, epoch=ckpt.get('epoch'))
     cfg = dict(ckpt.get("config", {}))
     for k in ("device", "monitor", "model", "dataset"):
         cfg.pop(k, None)
@@ -172,7 +197,7 @@ def default_device():
     return str(resolve_device())
 
 
-def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, *, data_dir=None):
+def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, *, data_dir=None, expected_result=None):
     """Reload a best checkpoint and store per-user metrics for valid and test (scoring only)."""
     os.makedirs(PER_USER_DIR, exist_ok=True)
     out_path = per_user_path(ckpt_dir, model_name, dataset_name, tag)
@@ -191,7 +216,8 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, 
         except (ValueError, KeyError, OSError):
             pass
 
-    L = load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, data_dir=data_dir)
+    L = load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, data_dir=data_dir,
+                              expected_result=expected_result)
     model = L.model
     payload = {"item_train_degree": L.item_train_degree}
     check = {}
@@ -222,6 +248,7 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, 
                 "stamp": stamp,
                 "data_dir": data_dir,
                 "best_epoch": L.ckpt.get("best_epoch"),
+                "epoch": L.ckpt.get("epoch"),
                 "check": check,
             }
         )
@@ -230,15 +257,10 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, 
         np.savez_compressed(stream, **payload)
 
     stem = os.path.basename(out_path)[:-4]
-    bad = {
-        k: v
-        for k, v in check.items()
-        if v[1] is not None and abs(v[0] - float(v[1])) > 1.5e-4
-    }
-    if bad:
-        print(
-            f"  [WARN] {stem}: re-evaluated metrics differ from the logged ones: {bad}"
-        )
+    for split in ("valid", "test"):
+        differences = metric_differences(L.reported[split], {m: check[f"{split}/{m}"][0] for m in METRICS})
+        if differences:
+            print(f"  [WARN] {stem} {split} rescore differs from the checkpoint: {', '.join(differences)}")
     del model, L, scores, masked, batch, data
     free_device_memory(device)
     return out_path
@@ -261,6 +283,7 @@ def read_arm(path, split):
                 f"{split}/pos_flat",
             )
         }
+        extra['meta'] = json.loads(z['meta'].item())
         return z[f"{split}/users"], metrics, extra
 
 
@@ -357,22 +380,43 @@ def _stamp(ckpt_dir, model, ds, tags):
 
 
 def test_cell(model, ds, wrapper, ckpt_dir, device, split="test", base="raw", n_boot=10000,
-              force=False, *, data_dir=None):
+              force=False, *, data_dir=None, expected_results=None):
     """Per-user paired tests of one cell (baseline checkpoint vs wrapper checkpoint)."""
     data_dir = _resolve_data_dir(data_dir)
+    expected_results = expected_results or {}
 
     def score_arm(tag):
+        expected = expected_results.get(tag)
         # Different comparisons and devices can share this basename. Keep the
         # cached arm pinned until its scores have been read into memory.
         with file_lock(per_user_path(ckpt_dir, model, ds, tag) + '.lock'):
-            path = dump_per_user(model, ds, tag, ckpt_dir, device, force=force, data_dir=data_dir)
-            return read_arm(path, split)[:2]
+            path = dump_per_user(model, ds, tag, ckpt_dir, device, force=force, data_dir=data_dir,
+                                 expected_result=expected)
+        users, metrics, extra = read_arm(path, split)
+        meta = extra['meta']
+        checks = meta['check']
 
-    ua, ma = score_arm(base)
-    ub, mb = score_arm(wrapper)
-    if not np.array_equal(ua, ub):
-        raise RuntimeError(f"{model}/{ds}: the two arms evaluate different users")
+        def logged(part):
+            return {m: checks.get(f"{part}/{m}", (None, None))[1] for m in METRICS}
+
+        _check_best_checkpoint(tag, meta.get('best_epoch'), logged('test'), expected, epoch=meta.get('epoch'))
+        scores = {m: float(metrics[m].mean()) for m in METRICS}
+        differences = metric_differences(logged(split), scores)
+        if not differences and split == 'test' and expected:
+            differences = metric_differences(expected, scores)
+        if differences:
+            raise EvaluationMismatch('rescore_mismatch', f'{tag}: {device} {split} scores do not reproduce the '
+                                     f'best result: {", ".join(differences)}.')
+        return users, metrics, extra
+
+    ub, mb, wrapped = score_arm(wrapper)
+    ua, ma, baseline = score_arm(base)
+    if not np.array_equal(ua, ub) or any(not np.array_equal(baseline[f'{split}/{field}'], wrapped[f'{split}/{field}'])
+                                         for field in ('pos_offsets', 'pos_flat')):
+        raise EvaluationMismatch('rescore_mismatch', 'The two arms evaluate different users or held-out items.')
     out = {"model": model, "dataset": ds, "split": split, "device": str(device), "data_dir": data_dir,
+           "status": "scored", "best_epochs": {"base": baseline['meta'].get('best_epoch'),
+                                                 "treat": wrapped['meta'].get('best_epoch')},
            "stamp": _stamp(ckpt_dir, model, ds, (base, wrapper))}
     for m in METRICS:
         out[m] = pair_tests(ma[m], mb[m], ma["hit@20"], mb["hit@20"], n_boot=n_boot)
@@ -380,12 +424,14 @@ def test_cell(model, ds, wrapper, ckpt_dir, device, split="test", base="raw", n_
 
 
 def finalize(store):
-    """Holm over all cells, per metric (recomputed whenever a cell is added)."""
-    cells = list(store.values())
-    for m in METRICS:
-        adj = holm([c[m]["p_wilcoxon"] for c in cells]) if cells else []
-        for c, a in zip(cells, adj):
-            c[m]["p_holm"] = float(a)
+    """Holm over comparable cells, separately for each metric and split."""
+    cells = [row for row in store.values() if has_paired_scores(row)]
+    for split in {row.get('split', 'test') for row in cells}:
+        group = [row for row in cells if row.get('split', 'test') == split]
+        for m in METRICS:
+            adj = holm([c[m]["p_wilcoxon"] for c in group])
+            for c, a in zip(group, adj):
+                c[m]["p_holm"] = float(a)
     return cells
 
 
@@ -397,6 +443,24 @@ def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=Fa
     completed = []
     with file_lock(store_path(wrapper, "lock", base)):
         store = load_store(wrapper, base)
+        reports = {tag: load_results(os.path.join(CUR_DIR, 'reports'), tag) for tag in (base, wrapper)}
+
+        def expected_results(model, ds):
+            key = ds.lower(), model.lower()
+            return {tag: row for tag, records in reports.items()
+                    if (row := records.get(key)) and row.get('status') in OK_STATUS}
+
+        def summarize():
+            valid, issues = {}, []
+            for key, row in store.items():
+                expected = expected_results(row['model'], row['dataset'])
+                reason = report_mismatch(row, expected.get(base), expected.get(wrapper)) if has_paired_scores(row) else None
+                if reason or not has_paired_scores(row):
+                    issues.append(dict(row, reason=reason or row.get('reason', 'No verified comparison.')))
+                else:
+                    valid[key] = row
+            return finalize(valid), issues
+
         for model, ds in cells:
             key = f"{model}/{ds}"
             with checkpoint_locks(ckpt_dir, model, ds, (base, wrapper)):
@@ -405,27 +469,41 @@ def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=Fa
                 if missing:
                     print(f"  [significance] {key} skipped: missing checkpoint(s): {', '.join(missing)}")
                     continue
+                expected = expected_results(model, ds)
+                stamp = _stamp(ckpt_dir, model, ds, (base, wrapper))
                 old = store.get(key)
-                if (not force and old and old.get("split") == split and old.get("device") == str(device)
-                        and old.get("data_dir") == data_dir
-                        and old.get("stamp") == _stamp(ckpt_dir, model, ds, (base, wrapper))):
+                verified = (old and old.get('status') == 'scored' and has_paired_scores(old)
+                            and old.get('split') == split and old.get('data_dir') == data_dir
+                            and old.get('stamp') == stamp
+                            and not report_mismatch(old, expected.get(base), expected.get(wrapper)))
+                if not force and verified and old.get("device") == str(device):
                     completed.append(key)
                     continue
                 try:
                     store[key] = test_cell(model, ds, wrapper, ckpt_dir, device, split=split, base=base,
-                                           force=force, data_dir=data_dir)
+                                           force=force, data_dir=data_dir, expected_results=expected)
+                except EvaluationMismatch as exc:
+                    print(f"  [significance] {key} not scored: {exc}")
+                    if not force and verified and exc.status == 'rescore_mismatch' and old.get('device') != str(device):
+                        print(f"  [significance] {key}: keeping the verified {old['device']} comparison.")
+                        completed.append(key)
+                    else:
+                        store[key] = dict(model=model, dataset=ds, split=split, device=str(device), data_dir=data_dir,
+                                          stamp=stamp, status=exc.status, reason=str(exc))
+                        save_store(wrapper, store, base)
+                    continue
                 except Exception as e:  # one broken cell must not stop the rest
                     print(f"  [significance] {key} failed: {type(e).__name__}: {e}")
                     continue
             completed.append(key)
-            finalize(store)
+            results, _ = summarize()
             save_store(wrapper, store, base)
             if on_cell:
-                on_cell(store[key], list(store.values()))
-        results = finalize(store)
+                on_cell(store[key], results)
+        results, issues = summarize()
         save_store(wrapper, store, base)
-        if results:
-            write_report(wrapper, results, device_name=device_label(device), base=base)
+        if results or issues:
+            write_report(wrapper, results, device_name=device_label(device), base=base, issues=issues)
     return [store[key] for key in completed]
 
 
@@ -439,12 +517,12 @@ def verdict(p_adj, rel):
     return ("\u00b7 N.S.", COLORS["muted"])
 
 
-def write_report(wrapper, cells, device_name="-", base="raw"):
+def write_report(wrapper, cells, device_name="-", base="raw", issues=()):
     """reports/<wrapper>_significance.md (HTML tables, same style as baseline.md)."""
     lines = report_header(
         f"MMRec Significance: {wrapper} vs {'Baseline' if base == 'raw' else base}",
         [("Generated on", time.strftime("%Y-%m-%d %H:%M:%S")), ("Device", device_name)],
-        "Per-user paired tests on the test split (same users, same checkpoints as the reports). "
+        "Per-user paired tests of the validation-selected checkpoints. "
         "p = paired Wilcoxon (two-sided); Holm-adjusted over all cells per metric; "
         f"CI = paired bootstrap 95% CI of the relative gain; significant when Holm p < {ALPHA}.",
     )
@@ -474,6 +552,12 @@ def write_report(wrapper, cells, device_name="-", base="raw"):
                 ])
             groups.append((ds.upper(), rows))
         lines.append(html_table(header, groups))
+    if issues:
+        lines.append("\n## Comparisons without a verified verdict\n")
+        for row in issues:
+            label = escape(f"{row['model']}/{row['dataset']}")
+            reason = escape(' '.join(row['reason'].split()))
+            lines.append(f"- **{label}**: {reason}")
     os.makedirs(os.path.dirname(store_path(wrapper, "md", base)), exist_ok=True)
     with atomic_open(store_path(wrapper, "md", base)) as f:
         f.write("\n".join(lines))

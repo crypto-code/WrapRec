@@ -410,7 +410,13 @@ document.addEventListener("mousemove", e => {
 });
 
 // ------------------------------------------------------------------ results table (baseline vs wrapper + significance)
-function sigCell(key, metric) {
+function sigCell(key, metric, live) {
+  if (live) return '<span class="mut">-</span>';
+  const issue = snap.significance_issues?.[key];
+  if (issue) {
+    const label = { checkpoint_mismatch: "checkpoint mismatch", rescore_mismatch: "rescore mismatch", report_mismatch: "scores differ" }[issue.status] || "not scored";
+    return `<span class="warn" data-tip="${esc(issue.reason || label)}">${label}</span>`;
+  }
   const v = verdict(key, metric), rec = recFor(key);
   if (v) {
     const [txt, cls] = v.kind === "better" ? ["✓ better", "good"] : v.kind === "worse" ? ["✗ worse", "bad"] : ["· n.s.", "mut"];
@@ -433,28 +439,31 @@ function renderResults() {
   const models = new Set(items.filter(x => x.dataset === view.ds).map(x => x.model));
   stored.filter(k => k.startsWith(view.ds + "/")).forEach(k => models.add(k.split("/")[1]));
   const order = [...models];
-  let nb = 0, nw = 0, nn = 0, np = 0, tot = 0;
+  let nb = 0, nw = 0, nn = 0, np = 0, blocked = 0;
   let rows = "";
   for (const m of order) {
     const key = view.ds + "/" + m, b = snap.baseline[key], rec = recFor(key), live = active.get(key);
     const w = live?.best_test || rec;
     const cellsFor = metric => {
-      const bv = b?.[metric], wv = w?.[metric];
+      const paired = !live ? snap.significance[key]?.[metric] : null;
+      const bv = paired?.base ?? b?.[metric], wv = paired?.treat ?? w?.[metric];
       if (!isRun) return `<td>${f4(live?.best_test?.[metric] ?? bv)}</td>`;
-      const r = bv && wv != null ? (wv - bv) / bv : null;
+      const r = paired?.rel ?? (bv && wv != null ? (wv - bv) / bv : null);
       return `<td>${f4(bv)}</td><td>${live && w ? "<span class='mut'>" + f4(wv) + "</span>" : f4(wv)}</td><td>${r == null ? "-" : `<span class="${r >= 0 ? "good" : "bad"}">${r >= 0 ? "▲" : "▼"} ${pct(r).slice(1)}</span>`}</td>`;
     };
-    if (isRun) {
-      for (const met of ["recall@20", "ndcg@20"]) { const v = verdict(key, met); if (v) { tot++; if (met === "recall@20") { v.kind === "better" ? nb++ : v.kind === "worse" ? nw++ : nn++; } } }
-      if (rec && isDone(rec.status) && !verdict(key, "recall@20")) np++;
+    if (isRun && !live) {
+      const v = verdict(key, "recall@20");
+      if (v) v.kind === "better" ? nb++ : v.kind === "worse" ? nw++ : nn++;
+      else if (snap.significance_issues?.[key]) blocked++;
+      else if (rec && isDone(rec.status)) np++;
     }
     const st = live ? '<span class="spin"></span> training' : !rec ? (items.find(x => x.key === key)?.status === "skipped" ? '<span class="mut">skipped</span>' : '<span class="mut">-</span>') : /SKIPPED/.test(rec.status) ? `<span class="mut" data-tip="${esc(rec.status)}">skipped</span>` : /FAILED/.test(rec.status) ? '<span class="bad">failed</span>' : esc(String(rec.status).replace(/^[^A-Za-z]+/, "").toLowerCase());
-    rows += `<tr class="${live ? "cur" : ""}"><td>${esc(m)}</td>${cellsFor("recall@20")}${isRun ? "<td class='sep'>" + sigCell(key, "recall@20") + "</td>" : ""}<td class="sep"></td>${cellsFor("ndcg@20")}${isRun ? "<td class='sep'>" + sigCell(key, "ndcg@20") + "</td>" : ""}<td class="sep ep">${isRun ? (rec?.epochs ?? "") : (b?.epochs ?? "")}</td><td>${st}</td></tr>`.replace('<td class="sep"></td>', "");
+    rows += `<tr class="${live ? "cur" : ""}"><td>${esc(m)}</td>${cellsFor("recall@20")}${isRun ? "<td class='sep'>" + sigCell(key, "recall@20", live) + "</td>" : ""}<td class="sep"></td>${cellsFor("ndcg@20")}${isRun ? "<td class='sep'>" + sigCell(key, "ndcg@20", live) + "</td>" : ""}<td class="sep ep">${isRun ? (rec?.epochs ?? "") : (b?.epochs ?? "")}</td><td>${st}</td></tr>`.replace('<td class="sep"></td>', "");
   }
   const sub = isRun ? ["Baseline", "Wrapper", "Δ", "Significance"] : ["Baseline"];
   const hd = metric => sub.map((s, i) => `<th class="${i === 0 ? "sep" : ""}">${metric} ${s}</th>`).join("");
   put("results", `<table><thead><tr><th>Model</th>${hd("R@20")}${hd("N@20")}<th class="sep ep">Epochs</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>`);
-  put("sumline", isRun ? `<span><b class="good">${nb}</b> significantly better</span><span><b>${nn}</b> not significant</span><span><b class="bad">${nw}</b> worse</span><span><b class="warn">${np}</b> pending</span><span class="mut">Holm-corrected Wilcoxon on Recall@20 (all cells with a result, every dataset; α=0.05)</span>` : '<span class="mut">Select a wrapper under "compare" to see wrapper vs baseline.</span>');
+  put("sumline", isRun ? `<span><b class="good">${nb}</b> significantly better</span><span><b>${nn}</b> not significant</span><span><b class="bad">${nw}</b> worse</span><span><b class="warn">${np}</b> pending</span>${blocked ? `<span><b class="warn">${blocked}</b> unverified</span>` : ""}<span class="mut">Holm-corrected Wilcoxon on Recall@20 (verified paired scores; α=0.05)</span>` : '<span class="mut">Select a wrapper under "compare" to see wrapper vs baseline.</span>');
 }
 
 // ------------------------------------------------------------------ main loop
