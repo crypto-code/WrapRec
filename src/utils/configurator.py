@@ -54,6 +54,9 @@ class Config(object):
         """
         # load dataset config file yaml
         config_dict = dict(config_dict or {})
+        if model is None:
+            default_model = 'MMSeq' if config_dict.get('protocol', 'sequential') == 'sequential' else 'FREEDOM'
+            model = config_dict.get('model') or default_model
         config_dict["model"] = model
         config_dict["dataset"] = dataset
         # model type

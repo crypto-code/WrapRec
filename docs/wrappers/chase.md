@@ -220,5 +220,5 @@ Pass these suffixes as `--cfg wrapper_<key>=VALUE`:
 | Optimizer group | `lr=0.002`, `wd=0.0001` | Learning rate and weight decay for wrapper parameters. |
 
 ```bash
-./run_improved.sh --wrapper chase -m VBPR -d baby --cfg wrapper_user=none
+./run_improved.sh --protocol static --wrapper chase -m VBPR -d baby --cfg wrapper_user=none
 ```

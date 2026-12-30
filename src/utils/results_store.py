@@ -22,6 +22,7 @@ Checkpoints are kept per mode: ``saved/baseline/`` for the raw backbones, ``save
 import json
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
+from math import isfinite
 import os
 import re
 
@@ -35,6 +36,15 @@ _TAG = re.compile(r'<[^>]+>')
 
 def mode_of(wrapper):
     return (wrapper or 'raw').lower()
+
+
+def artifact_scope(protocol='sequential', group='default'):
+    """Subdirectory shared by reports, checkpoints, dashboard and paired scoring."""
+    if protocol == 'static' and group == 'default':
+        return ''
+    if protocol != 'sequential' or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', group):
+        raise ValueError('--run-group is for --protocol sequential; use only letters, digits, _ and -')
+    return os.path.join('sequential', group)
 
 
 def stem(mode):
@@ -149,6 +159,12 @@ def recover_record(root, model, dataset, mode):
                'recall@10': f(test, 'recall@10'), 'recall@20': f(test, 'recall@20'), 'recall@50': f(test, 'recall@50'),
                'ndcg@10': f(test, 'ndcg@10'), 'ndcg@20': f(test, 'ndcg@20'), 'ndcg@50': f(test, 'ndcg@50'),
                'precision@20': f(test, 'precision@20'), 'map@20': f(test, 'map@20'), 'status': '✓ CONVERGED'}
+        if ck.get('config', {}).get('protocol') == 'sequential':
+            if not test:
+                return None  # finished training but the one final test pass has not been saved
+            rec['protocol'] = 'sequential'
+            rec['sequence_signature'] = ck['config']['sequence_signature']
+            rec['run_group'] = ck['config'].get('run_group', 'default')
     except Exception:
         return None
     if is_done(rec):
@@ -230,7 +246,10 @@ def load_results(reports_dir, mode):
 def is_done(record):
     """A usable finished result (not failed/skipped, non-zero recall)."""
     try:
-        return (record is not None and record.get('status') in OK_STATUS and float(record.get('recall@20', 0.0)) > 0.0)
+        if not record or record.get('status') not in OK_STATUS:
+            return False
+        score = float(record.get('recall@20', 0.0))
+        return isfinite(score) and (score > 0.0 or record.get('protocol') == 'sequential')
     except (TypeError, ValueError):
         return False
 

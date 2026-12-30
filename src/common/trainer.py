@@ -5,6 +5,7 @@ r"""
 ################################
 """
 
+from copy import deepcopy
 import os
 import itertools
 import torch
@@ -15,7 +16,7 @@ from time import time
 from logging import getLogger
 
 from utils.utils import early_stopping, dict2str
-from utils.topk_evaluator import TopKEvaluator
+from utils.topk_evaluator import TopKEvaluator, ranked_items
 from utils.results_store import ckpt_file, load_state_strict
 from utils.file_io import atomic_open
 
@@ -59,6 +60,7 @@ class Trainer(AbstractTrainer):
         super(Trainer, self).__init__(config, model)
 
         self.logger = getLogger()
+        self.sequential = config.get('protocol', 'sequential') == 'sequential'
         self.learner = config["learner"]
         lr = config["learning_rate"]
         self.learning_rate = lr[0] if isinstance(lr, list) else lr
@@ -276,7 +278,7 @@ class Trainer(AbstractTrainer):
         return valid_score, valid_result
 
     def _check_nan(self, loss):
-        if torch.isnan(loss):
+        if not torch.isfinite(loss):
             # raise ValueError('Training loss is nan')
             return True
 
@@ -340,11 +342,32 @@ class Trainer(AbstractTrainer):
         best_ckpt_file = ckpt_file(save_dir, model_name, dataset_name, mode_tag, "best")
         latest_ckpt_file = ckpt_file(save_dir, model_name, dataset_name, mode_tag, "latest")
         os.makedirs(os.path.dirname(best_ckpt_file), exist_ok=True)
+        best_state = None
+
+        def load_checkpoint(path):
+            try:
+                checkpoint = torch.load(path, map_location='cpu', weights_only=False)
+            except TypeError:
+                checkpoint = torch.load(path, map_location='cpu')
+            if self.sequential and checkpoint.get('config', {}).get('sequence_signature') != self.config['sequence_signature']:
+                raise ValueError('Sequential split or prefix settings differ from the saved run')
+            return checkpoint
+
+        def finish_sequential_test():
+            # Test is observed only after model selection. A resumed run may have already stored the test result.
+            best = load_checkpoint(best_ckpt_file) if saved else {'state_dict': best_state}
+            load_state_strict(self.model, best['state_dict'])
+            self.best_test_upon_valid = best.get('best_test_upon_valid') or self.evaluate(test_data, is_test=True)
+            self.logger.info('test result at best validation epoch: %s', dict2str(self.best_test_upon_valid))
+            if saved and not best.get('best_test_upon_valid'):
+                best['best_test_upon_valid'] = self.best_test_upon_valid
+                with atomic_open(best_ckpt_file, 'wb') as stream:
+                    torch.save(best, stream)
 
         def drop_latest():
             # <M>-<ds>-<tag>-latest.pth is only a mid-run resume point: once the run has finished
             # (early stop or last epoch) and -best.pth exists, keep just the best checkpoint.
-            if os.path.exists(latest_ckpt_file) and os.path.exists(best_ckpt_file):
+            if saved and os.path.exists(latest_ckpt_file) and os.path.exists(best_ckpt_file):
                 try:
                     os.remove(latest_ckpt_file)
                     self.logger.info(f"🧹 Run finished; removed resume file {latest_ckpt_file}")
@@ -355,14 +378,11 @@ class Trainer(AbstractTrainer):
         resume_enabled = self.config.get("resume", True) and not self.config.get(
             "force_retrain", False
         )
+        if self.sequential and not saved:
+            resume_enabled = False
         if resume_enabled and os.path.exists(latest_ckpt_file):
             try:
-                try:
-                    ckpt = torch.load(
-                        latest_ckpt_file, map_location='cpu', weights_only=False
-                    )
-                except TypeError:
-                    ckpt = torch.load(latest_ckpt_file, map_location='cpu')
+                ckpt = load_checkpoint(latest_ckpt_file)
                 is_converged = ckpt.get("converged", False)
                 ckpt_epoch = ckpt.get("epoch", 0)
                 if is_converged or ckpt_epoch >= self.epochs - 1:
@@ -376,6 +396,8 @@ class Trainer(AbstractTrainer):
                     self.best_valid_result = ckpt.get("best_valid_result", {})
                     self.best_test_upon_valid = ckpt.get("best_test_upon_valid", {})
                     self.best_epoch = ckpt.get("best_epoch", ckpt_epoch + 1)
+                    if self.sequential:
+                        finish_sequential_test()
                     self.is_completed_run = True
                     drop_latest()
                     if monitor:
@@ -459,11 +481,11 @@ class Trainer(AbstractTrainer):
                     % (epoch_idx, valid_end_time - valid_start_time, valid_score)
                 )
                 valid_result_output = "valid result: \n" + dict2str(valid_result)
-                # test
-                _, test_result = self._valid_epoch(test_data)
+                test_result = {} if self.sequential else self._valid_epoch(test_data)[1]
                 self.logger.info(valid_score_output)
                 self.logger.info(valid_result_output)
-                self.logger.info("test result: \n" + dict2str(test_result))
+                if not self.sequential:
+                    self.logger.info("test result: \n" + dict2str(test_result))
                 if update_flag:
                     self.best_epoch = epoch_idx + 1
                     update_output = (
@@ -474,6 +496,8 @@ class Trainer(AbstractTrainer):
                     self.logger.info(update_output)
                     self.best_valid_result = valid_result
                     self.best_test_upon_valid = test_result
+                    if self.sequential and not saved:
+                        best_state = deepcopy(self.model.state_dict())
 
                     # Persist best checkpoint
                     if saved:
@@ -553,6 +577,10 @@ class Trainer(AbstractTrainer):
                     self.logger.info(stop_output)
                     break
 
+        if self.sequential:
+            if diverged:
+                raise RuntimeError('Nonfinite training loss; no sequential test result was published')
+            finish_sequential_test()
         if not diverged:
             drop_latest()
         best_epoch = max(1, self.best_epoch)
@@ -576,17 +604,8 @@ class Trainer(AbstractTrainer):
 
         # batch full users
         batch_matrix_list = []
-        for batch_idx, batched_data in enumerate(eval_data):
-            # predict: interaction without item ids
-            scores = self.model.full_sort_predict(batched_data)
-            masked_items = batched_data[1]
-            # mask out pos items
-            scores[masked_items[0], masked_items[1]] = -1e10
-            # rank and get top-k
-            _, topk_index = torch.topk(
-                scores, max(self.config["topk"]), dim=-1
-            )  # nusers x topk
-            batch_matrix_list.append(topk_index.cpu())
+        for batch in eval_data:
+            batch_matrix_list.append(ranked_items(self.model, eval_data, batch, max(self.evaluator.topk)).cpu())
         return self.evaluator.evaluate(
             batch_matrix_list, eval_data, is_test=is_test, idx=idx
         )

@@ -21,6 +21,7 @@ from common.abstract_recommender import AbstractRecommender, GeneralRecommender
 
 class GeneralRecommenderWrapper(GeneralRecommender):
     name = None  # set by @register_wrapper
+    protocols = ('static',)
     standalone = False  # True: cannot be combined with other wrappers (``--wrapper a+b``)
     side = 'output'  # where it acts, for the dashboard diagram: 'input' (features), 'output' (scores), 'both', 'none'
 

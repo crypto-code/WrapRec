@@ -163,14 +163,15 @@ def static_levels(wr, wrappers):
 class Snapshot:
     """Everything the page needs in one JSON document; rebuilt only when an input file changed."""
 
-    def __init__(self, live_dir):
+    def __init__(self, live_dir, reports_dir=REPORTS):
         self.live_dir = live_dir
+        self.reports_dir = reports_dir
         self.state_path = os.path.join(live_dir, "state.json")
         self.manifest_path = os.path.join(live_dir, "run.json")
         self.history_path = os.path.join(
-            REPORTS, "benchmark_history.json"
+            reports_dir, "benchmark_history.json"
         )  # legacy single file, still read
-        self.graphs_path = os.path.join(REPORTS, "model_graphs.json")
+        self.graphs_path = os.path.join(reports_dir, "model_graphs.json")
         self._lock = threading.Lock()
         self._cache = (
             {}
@@ -184,13 +185,13 @@ class Snapshot:
             wrapper or "raw",
         }:  # the stored results: history, <stem>.json, <stem>.md
             paths += [
-                os.path.join(REPORTS, results_store.json_stem(mode) + ".json"),
-                os.path.join(REPORTS, results_store.stem(mode) + ".md"),
+                os.path.join(self.reports_dir, results_store.json_stem(mode) + ".json"),
+                os.path.join(self.reports_dir, results_store.stem(mode) + ".md"),
             ]
         paths += sorted(glob.glob(os.path.join(ROOT, "src", "wrappers", "*.py")))
         if wrapper and wrapper != "raw":
             paths.append(
-                os.path.join(REPORTS, f"{wrapper.replace('+', '_')}_significance.json")
+                os.path.join(self.reports_dir, f"{wrapper.replace('+', '_')}_significance.json")
             )
         return paths
 
@@ -285,10 +286,12 @@ class Snapshot:
 
     def _build(self, state, wr, alive):
         history = read_json(self.history_path, []) or []
+        wrappers = static_wrappers()
         files = {
-            os.path.basename(p).rsplit("_results.", 1)[0].replace("_", "+")
-            for p in glob.glob(os.path.join(REPORTS, "*_results.json"))
-            + glob.glob(os.path.join(REPORTS, "*_results.md"))
+            stem if stem in wrappers else stem.replace('_', '+')
+            for p in glob.glob(os.path.join(self.reports_dir, "*_results.*"))
+            if p.endswith(('.json', '.md'))
+            for stem in [os.path.basename(p).rsplit('_results.', 1)[0]]
         }
         files.discard(
             "baseline"
@@ -309,7 +312,7 @@ class Snapshot:
         ):  # stored results of a mode: its results json, legacy history, then the report table
             return {
                 f"{r['dataset']}/{r['model']}": {k: r.get(k) for k in fields}
-                for r in results_store.load_results(REPORTS, mode).values()
+                for r in results_store.load_results(self.reports_dir, mode).values()
             }
 
         baseline = index('raw')
@@ -318,7 +321,7 @@ class Snapshot:
         if wr != "raw":
             raw = (
                 read_json(
-                    os.path.join(REPORTS, f"{wr.replace('+', '_')}_significance.json"),
+                    os.path.join(self.reports_dir, f"{wr.replace('+', '_')}_significance.json"),
                     {},
                 )
                 or {}
@@ -352,7 +355,7 @@ class Snapshot:
             "significance_issues": sig_issues,
             "graphs": graphs,
             "static_levels": static_levels(
-                wr, static_wrappers()
+                wr, wrappers
             ),  # fallback structure for cells never built here
         }
 
@@ -453,13 +456,14 @@ def serve(args):
     import socket
     import shutil
 
+    args.live_dir = args.live_dir or os.path.join(args.reports_dir, 'live')
     os.makedirs(args.live_dir, exist_ok=True)
     curves = (
         args.curves_dir
         or os.environ.get("CRAFT_CURVES_DIR")
         or os.path.join(args.live_dir, "curves")
     )
-    handler = make_handler(Snapshot(args.live_dir), curves)
+    handler = make_handler(Snapshot(args.live_dir, args.reports_dir), curves)
     server = None
     for port in range(
         args.port, 65536
@@ -507,10 +511,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument('--reports-dir', default=REPORTS, help='report root for this run group')
     ap.add_argument(
         "--live_dir",
-        default=os.path.join(REPORTS, "live"),
-        help="this run's state folder (state.json)",
+        help="this run's state folder (default: <reports-dir>/live)",
     )
     ap.add_argument(
         "--curves_dir",

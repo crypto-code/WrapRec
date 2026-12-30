@@ -169,5 +169,5 @@ Pass settings as `--cfg wrapper_<key>=VALUE`:
 | Blend and optimizer | `c=auto`, `c_every=1`, `c_users=4096`, `lr=0.002`, `wd=0.0001` | Auto or numeric blend weight, validation interval and user cap, and wrapper learning rate and weight decay. |
 
 ```bash
-./run_improved.sh --wrapper roar -m VBPR -d baby --cfg wrapper_user=none
+./run_improved.sh --protocol static --wrapper roar -m VBPR -d baby --cfg wrapper_user=none
 ```

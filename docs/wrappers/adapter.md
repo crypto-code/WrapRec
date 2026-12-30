@@ -89,5 +89,5 @@ With the default interval, the first refresh is before epoch 6. Checkpoints stor
 | `wrapper_graph_refresh` | `5` | Refresh interval in epochs; `0` disables wrapper refreshes. |
 
 ```bash
-./run_improved.sh --wrapper adapter -m VBPR -d baby --cfg wrapper_rank=32
+./run_improved.sh --protocol static --wrapper adapter -m VBPR -d baby --cfg wrapper_rank=32
 ```

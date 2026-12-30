@@ -119,5 +119,5 @@ def full_sort_predict(self, interaction):
 | `wrapper_head_tau` | `0.1` | Temperature in the cosine score. |
 
 ```bash
-./run_improved.sh --wrapper fusion -m VBPR -d baby --cfg wrapper_gamma=0.25
+./run_improved.sh --protocol static --wrapper fusion -m VBPR -d baby --cfg wrapper_gamma=0.25
 ```

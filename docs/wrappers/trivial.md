@@ -70,5 +70,5 @@ def full_sort_predict(self, interaction):
 There are no wrapper-specific settings. Compare the following run with a [matched raw run](../BASELINES.md#compare-the-same-cell). With the same seed, settings, and deterministic execution, both arms should give the same results.
 
 ```bash
-./run_improved.sh --wrapper trivial -m VBPR -d baby
+./run_improved.sh --protocol static --wrapper trivial -m VBPR -d baby
 ```

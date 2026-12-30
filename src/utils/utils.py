@@ -51,7 +51,11 @@ def get_model(model_name):
 def build_model(config, train_data):
     r"""Instantiate `config['model']` on `train_data`. With `config['wrapper']` (``name`` or ``a+b``) the backbone
     is wrapped left to right (``B(A(backbone))``, see src/wrappers/). The result is on `config['device']`."""
-    model = get_model(config["model"])(config, train_data)
+    cls = get_model(config["model"])
+    protocol = config.get('protocol', 'sequential')
+    if getattr(cls, 'batch_protocol', 'static') != protocol:
+        raise ValueError(f'{config["model"]} does not support the {protocol} batch protocol')
+    model = cls(config, train_data)
     if config["wrapper"]:
         from wrappers import WrapperNotSupported, get_wrapper, supports_stack, wrapper_names
 

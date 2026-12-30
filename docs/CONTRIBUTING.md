@@ -12,14 +12,14 @@ Add one Python module to [`src/wrappers/`](../src/wrappers/) and register its cl
 | Change the objective while serving the backbone's scores | [`distill`](../src/wrappers/distill.py) | Define the extra loss and which parameters it can update. |
 | Add history-based scoring with validation tuning | [`chase`](../src/wrappers/chase.py) and [`muse`](../src/wrappers/muse.py) | Define the train-only history representation, training visibility, and validation-only selection rule. |
 
-Before choosing a backbone, check which [training batch](DATA_PIPELINE.md#training-batches) it emits. Use `supports` to declare prerequisites such as a modality, sampled negatives, or a usable feature/score path. Keep objects derived from the train split reproducible from the same IDs and files.
+Before choosing a backbone, check its [batch layout](DATA_PIPELINE.md#training-batches) and declare the compatible `protocols` on your class. The default training protocol is sequential; this tutorial explicitly runs static because its loss expects user/item triplets. For MMSeq input wrappers, use the [sequential contract](wrappers/README.md#shared-sequential-wrapper-contract). Use `supports` to declare feature or scoring prerequisites.
 
 ## Prepare the demo inputs
 
 From the checkout root, [install the dependencies](README.md#install) and activate `.venv`. Generate the registered `wrapper_demo` dataset once; this command refuses to overwrite an existing demo folder:
 
 ```bash
-python scripts/make_demo_data.py
+python scripts/make_demo_data.py --protocol static
 ```
 
 | File created under `data/wrapper_demo/` | Contents |
@@ -97,7 +97,7 @@ From the checkout root, confirm that `text_bias` appears in the launcher's `Wrap
 
 ```bash
 ./run_improved.sh --help
-./run_improved.sh --wrapper text_bias -m VBPR -d wrapper_demo -e 1 -b 16 --no-dashboard \
+./run_improved.sh --protocol static --wrapper text_bias -m VBPR -d wrapper_demo -e 1 -b 16 --no-dashboard \
   --device auto --cfg eval_batch_size=4 wrapper_text_bias_scale=0.1
 ```
 

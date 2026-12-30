@@ -12,9 +12,9 @@ cells (per metric). Results are cached in reports/<wrapper>_significance.json an
 tables of baseline.md to reports/<wrapper>_significance.md.
 
 Usage:
-  python scripts/eval_significance.py --wrapper adapter                  # every finished cell
-  python scripts/eval_significance.py --wrapper adapter -m MGCN VBPR -d baby --force
-  python scripts/eval_significance.py --wrapper muse --vs chase          # MUSE against CHASE (paired, same users)
+  python scripts/eval_significance.py --wrapper companion_filter --run-group paper-v1 -d baby
+  python scripts/eval_significance.py --protocol static --wrapper adapter -m MGCN VBPR -d baby --force
+  python scripts/eval_significance.py --protocol static --wrapper muse --vs chase
 
 The launchers call this script for live comparisons, after training drains when running in parallel.
 """
@@ -35,14 +35,16 @@ for _p in (os.path.join(CUR_DIR, "src"), CUR_DIR):
         sys.path.insert(0, _p)
 
 from utils.ui_monitor import html_table, report_header, delta_cell, H, C, COLORS, GROUP_BG  # noqa: E402
-from utils.results_store import OK_STATUS, checkpoint_locks, ckpt_file, ckpt_subdir, find_ckpt, load_results, load_state_strict
-from utils.device import device_label, evaluation_batch_size, resolve_device
+from utils.results_store import (OK_STATUS, artifact_scope, checkpoint_locks, ckpt_file, ckpt_subdir,
+                                 find_ckpt, load_results, load_state_strict)
+from utils.device import device_label, resolve_device
 from utils.file_io import atomic_open, file_lock
 from utils.significance import METRICS, has_paired_scores, metric_differences, report_mismatch, reported_epoch
+from utils.topk_evaluator import ranked_items
 
 ALL_DATASETS = ["baby", "clothing", "sports", "elec"]
 TOPKS = (10, 20, 50)
-PER_USER_DIR = os.path.join(CUR_DIR, "saved", "per_user")  # evaluation dumps live with the checkpoints
+REPORTS = os.path.join(CUR_DIR, 'reports')
 ALPHA = 0.05
 
 
@@ -111,8 +113,7 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, da
     """Rebuild from saved model settings and the current evaluation data directory."""
     from utils.configurator import Config
     from utils.utils import build_model, init_seed
-    from utils.dataset import RecDataset
-    from utils.dataloader import TrainDataLoader, EvalDataLoader
+    from utils.data_pipeline import make_loaders
 
     path = ckpt_path(ckpt_dir, model_name, dataset_name, tag)
     if not os.path.exists(path):
@@ -121,6 +122,7 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, da
     _check_best_checkpoint(tag, ckpt.get('best_epoch'), ckpt.get('best_test_upon_valid', {}),
                            expected_result, epoch=ckpt.get('epoch'))
     cfg = dict(ckpt.get("config", {}))
+    cfg.setdefault('protocol', 'static')  # checkpoints created before sequential support
     for k in ("device", "monitor", "model", "dataset"):
         cfg.pop(k, None)
     cfg["device"] = str(resolve_device(device))
@@ -133,17 +135,8 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, da
             config[k] = config[k][0]
     init_seed(config["seed"])
 
-    dataset = RecDataset(config)
-    train_ds, valid_ds, test_ds = dataset.split()
-    bs = int(config["train_batch_size"] or 2048)
-    ebs = evaluation_batch_size(config, dataset.get_item_num())
-    train_data = TrainDataLoader(config, train_ds, batch_size=bs, shuffle=True)
-    valid_data = EvalDataLoader(
-        config, valid_ds, additional_dataset=train_ds, batch_size=ebs
-    )
-    test_data = EvalDataLoader(
-        config, test_ds, additional_dataset=train_ds, batch_size=ebs
-    )
+    train_data, valid_data, test_data = make_loaders(config)
+    dataset = train_data.dataset
     train_data.pretrain_setup()
 
     model = build_model(config, train_data)
@@ -151,11 +144,10 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, da
     L.aliases_ignored = load_state_strict(model, ckpt["state_dict"])
     model.eval()
     L.model, L.config, L.ckpt, L.path = model, config, ckpt, path
-    L.dataset, L.train_ds = dataset, train_ds
+    L.dataset = L.train_ds = dataset
     L.train_data, L.valid_data, L.test_data = train_data, valid_data, test_data
-    L.item_train_degree = np.bincount(
-        train_ds.df[train_ds.iid_field].values, minlength=dataset.item_num
-    ).astype(np.int64)
+    L.item_train_degree = (dataset.train_degree if config.get('protocol') == 'sequential' else
+                           np.bincount(dataset.df[dataset.iid_field].values, minlength=dataset.item_num).astype(np.int64))
     L.reported = {
         "valid": ckpt.get("best_valid_result", {}),
         "test": ckpt.get("best_test_upon_valid", {}),
@@ -183,7 +175,7 @@ def per_user_path(ckpt_dir, model, dataset, tag):
     stem = os.path.basename(ckpt_path(ckpt_dir, model, dataset, tag))[
         : -len("-best.pth")
     ]
-    return os.path.join(PER_USER_DIR, f"{stem}.npz")
+    return os.path.join(ckpt_dir, 'per_user', f"{stem}.npz")
 
 
 def free_device_memory(device):
@@ -199,8 +191,8 @@ def default_device():
 
 def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, *, data_dir=None, expected_result=None):
     """Reload a best checkpoint and store per-user metrics for valid and test (scoring only)."""
-    os.makedirs(PER_USER_DIR, exist_ok=True)
     out_path = per_user_path(ckpt_dir, model_name, dataset_name, tag)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
     src = ckpt_path(ckpt_dir, model_name, dataset_name, tag)
     if not os.path.exists(src):
         raise FileNotFoundError(src)
@@ -225,10 +217,7 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, 
         for split, data in (("valid", L.valid_data), ("test", L.test_data)):
             mats = []
             for batch in data:
-                scores = model.full_sort_predict(batch)
-                masked = batch[1]
-                scores[masked[0], masked[1]] = -1e10
-                mats.append(torch.topk(scores, max(TOPKS), dim=-1)[1].cpu())
+                mats.append(ranked_items(model, data, batch, max(TOPKS)).cpu())
             topk = torch.cat(mats).numpy()
             m = per_user_metrics(
                 topk, data.get_eval_items(), np.asarray(data.get_eval_len_list())
@@ -247,6 +236,7 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, 
                 "ckpt": L.path,
                 "stamp": stamp,
                 "data_dir": data_dir,
+                "sequence_signature": L.config['sequence_signature'],
                 "best_epoch": L.ckpt.get("best_epoch"),
                 "epoch": L.ckpt.get("epoch"),
                 "check": check,
@@ -261,7 +251,7 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, 
         differences = metric_differences(L.reported[split], {m: check[f"{split}/{m}"][0] for m in METRICS})
         if differences:
             print(f"  [WARN] {stem} {split} rescore differs from the checkpoint: {', '.join(differences)}")
-    del model, L, scores, masked, batch, data
+    del model, L, batch, data
     free_device_memory(device)
     return out_path
 
@@ -354,23 +344,24 @@ def pair_tests(a, b, ha=None, hb=None, n_boot=10000):
 # ---------------------------------------------------------------------------
 # Cells, cache and report
 # ---------------------------------------------------------------------------
-def store_path(wrapper, suffix, base="raw"):
+def store_path(wrapper, suffix, base="raw", reports_dir=REPORTS):
     """reports/<wrapper>_significance.* against the baseline, reports/<wrapper>_vs_<base>_significance.* otherwise."""
     name = wrapper if base == "raw" else f"{wrapper}_vs_{base}"
-    return os.path.join(CUR_DIR, "reports", f"{name.replace('+', '_')}_significance.{suffix}")
+    return os.path.join(reports_dir, f"{name.replace('+', '_')}_significance.{suffix}")
 
 
-def load_store(wrapper, base="raw"):
+def load_store(wrapper, base="raw", reports_dir=REPORTS):
     try:
-        with open(store_path(wrapper, "json", base), "r", encoding="utf-8") as f:
+        with open(store_path(wrapper, "json", base, reports_dir), "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return {}
 
 
-def save_store(wrapper, store, base="raw"):
-    os.makedirs(os.path.dirname(store_path(wrapper, "json", base)), exist_ok=True)
-    with atomic_open(store_path(wrapper, "json", base)) as f:
+def save_store(wrapper, store, base="raw", reports_dir=REPORTS):
+    path = store_path(wrapper, 'json', base, reports_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with atomic_open(path) as f:
         json.dump(store, f, indent=1)
 
 
@@ -411,6 +402,8 @@ def test_cell(model, ds, wrapper, ckpt_dir, device, split="test", base="raw", n_
 
     ub, mb, wrapped = score_arm(wrapper)
     ua, ma, baseline = score_arm(base)
+    if wrapped['meta'].get('sequence_signature') != baseline['meta'].get('sequence_signature'):
+        raise EvaluationMismatch('rescore_mismatch', 'The two arms use different sequential splits or prefixes.')
     if not np.array_equal(ua, ub) or any(not np.array_equal(baseline[f'{split}/{field}'], wrapped[f'{split}/{field}'])
                                          for field in ('pos_offsets', 'pos_flat')):
         raise EvaluationMismatch('rescore_mismatch', 'The two arms evaluate different users or held-out items.')
@@ -436,14 +429,14 @@ def finalize(store):
 
 
 def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=False, on_cell=None,
-                   base="raw", *, data_dir=None):
+                   base="raw", *, data_dir=None, reports_dir=REPORTS):
     """Score checkpoint pairs and return the requested cells that scored or had a valid cache hit."""
     device = resolve_device(device)
     data_dir = _resolve_data_dir(data_dir)
     completed = []
-    with file_lock(store_path(wrapper, "lock", base)):
-        store = load_store(wrapper, base)
-        reports = {tag: load_results(os.path.join(CUR_DIR, 'reports'), tag) for tag in (base, wrapper)}
+    with file_lock(store_path(wrapper, "lock", base, reports_dir)):
+        store = load_store(wrapper, base, reports_dir)
+        reports = {tag: load_results(reports_dir, tag) for tag in (base, wrapper)}
 
         def expected_results(model, ds):
             key = ds.lower(), model.lower()
@@ -490,20 +483,21 @@ def evaluate_cells(wrapper, cells, ckpt_dir, device=None, split="test", force=Fa
                     else:
                         store[key] = dict(model=model, dataset=ds, split=split, device=str(device), data_dir=data_dir,
                                           stamp=stamp, status=exc.status, reason=str(exc))
-                        save_store(wrapper, store, base)
+                        save_store(wrapper, store, base, reports_dir)
                     continue
                 except Exception as e:  # one broken cell must not stop the rest
                     print(f"  [significance] {key} failed: {type(e).__name__}: {e}")
                     continue
             completed.append(key)
             results, _ = summarize()
-            save_store(wrapper, store, base)
+            save_store(wrapper, store, base, reports_dir)
             if on_cell:
                 on_cell(store[key], results)
         results, issues = summarize()
-        save_store(wrapper, store, base)
+        save_store(wrapper, store, base, reports_dir)
         if results or issues:
-            write_report(wrapper, results, device_name=device_label(device), base=base, issues=issues)
+            write_report(wrapper, results, device_name=device_label(device), base=base, issues=issues,
+                         reports_dir=reports_dir)
     return [store[key] for key in completed]
 
 
@@ -517,7 +511,7 @@ def verdict(p_adj, rel):
     return ("\u00b7 N.S.", COLORS["muted"])
 
 
-def write_report(wrapper, cells, device_name="-", base="raw", issues=()):
+def write_report(wrapper, cells, device_name="-", base="raw", issues=(), reports_dir=REPORTS):
     """reports/<wrapper>_significance.md (HTML tables, same style as baseline.md)."""
     lines = report_header(
         f"MMRec Significance: {wrapper} vs {'Baseline' if base == 'raw' else base}",
@@ -558,10 +552,11 @@ def write_report(wrapper, cells, device_name="-", base="raw", issues=()):
             label = escape(f"{row['model']}/{row['dataset']}")
             reason = escape(' '.join(row['reason'].split()))
             lines.append(f"- **{label}**: {reason}")
-    os.makedirs(os.path.dirname(store_path(wrapper, "md", base)), exist_ok=True)
-    with atomic_open(store_path(wrapper, "md", base)) as f:
+    path = store_path(wrapper, 'md', base, reports_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with atomic_open(path) as f:
         f.write("\n".join(lines))
-    return store_path(wrapper, "md", base)
+    return path
 
 
 def main(argv=None):
@@ -570,6 +565,8 @@ def main(argv=None):
     ap.add_argument("-m", "--models", nargs="+", default=["all"])
     ap.add_argument("-d", "--datasets", nargs="+", default=["all"])
     ap.add_argument("--checkpoint_dir", default=os.path.join(CUR_DIR, "saved"))
+    ap.add_argument('--protocol', choices=('static', 'sequential'), default='sequential')
+    ap.add_argument('--run-group', default='default')
     ap.add_argument("--data-dir", help="Directory containing dataset folders (default: data/ in this checkout)")
     ap.add_argument("--device", default="auto", help="auto (CUDA > MPS > CPU), cuda[:N], mps, or cpu")
     ap.add_argument("--split", default="test", choices=["valid", "test"])
@@ -580,8 +577,11 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         device = resolve_device(args.device)
+        scope = artifact_scope(args.protocol, args.run_group)
     except ValueError as exc:
         ap.error(str(exc))
+    args.checkpoint_dir = os.path.join(args.checkpoint_dir, scope)
+    reports_dir = os.path.join(REPORTS, scope)
 
     wrapper = args.wrapper.lower()
     models = [m for s in args.models for m in s.split(",")]
@@ -603,11 +603,11 @@ def main(argv=None):
 
     base = args.vs.lower()
     result = evaluate_cells(wrapper, cells, args.checkpoint_dir, device=device, split=args.split, force=args.force, on_cell=show,
-                            base=base, data_dir=args.data_dir)
+                            base=base, data_dir=args.data_dir, reports_dir=reports_dir)
     if not result:
         print("No significance results for the requested cells. See the messages above.", file=sys.stderr)
         return 1
-    print("report:", store_path(wrapper, "md", base))
+    print("report:", store_path(wrapper, "md", base, reports_dir))
     return 0
 
 

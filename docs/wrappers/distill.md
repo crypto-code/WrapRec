@@ -117,5 +117,5 @@ Setting `wrapper_kd_weight=0` skips the teacher/student comparison and returns a
 | `wrapper_head_dim`, `wrapper_head_tau` | `64`, `0.1` | Same content head settings as `fusion`. |
 
 ```bash
-./run_improved.sh --wrapper distill -m VBPR -d baby --cfg wrapper_kd_weight=0.3
+./run_improved.sh --protocol static --wrapper distill -m VBPR -d baby --cfg wrapper_kd_weight=0.3
 ```

@@ -1,8 +1,10 @@
 # Backbone baselines
 
-A baseline is the selected backbone trained without a wrapper. Compare it with the same backbone trained inside the wrapper on the same feature files and interaction split. The repository ships [baseline metrics](../reports/baseline.md) and a [JSON results table](../reports/baseline_results.json) for the 21 models on all four benchmark datasets.
+A baseline is the selected backbone trained without a wrapper. Compare it with the same backbone trained inside the wrapper on the same features and split. The default [sequential baseline](SEQUENTIAL.md#launch-commands) is MMSeq. The repository also ships [static baseline metrics](../reports/baseline.md) and a [JSON results table](../reports/baseline_results.json) for the 21 original models on all four benchmark datasets.
 
 ## Choose a backbone
+
+Use MMSeq for sequential experiments. The selectors below apply with `--protocol static`.
 
 | Shell selector | Models | Good starting points |
 | --- | --- | --- |
@@ -18,8 +20,8 @@ Both launchers use the backbone and dataset settings curated in [`run_baseline.s
 
 ```bash
 ./run_baseline.sh --print-args VBPR baby
-./run_baseline.sh -m VBPR -d baby --no-dashboard
-./run_improved.sh --wrapper trivial -m VBPR -d baby --no-dashboard
+./run_baseline.sh --protocol static -m VBPR -d baby --no-dashboard
+./run_improved.sh --protocol static --wrapper trivial -m VBPR -d baby --no-dashboard
 ```
 
 `trivial` should reproduce the unwrapped backbone under matching settings and deterministic execution. Use the same interaction split, item mapping, features, seed, device and training budget in both runs. The shipped baseline table can satisfy the first launcher's result lookup. To compare actual checkpoints or reproduce parity under new settings, add `--force_retrain` to the corresponding commands; it replaces the existing result for that cell. See [paired significance](RESULTS.md#paired-significance) for checkpoint comparisons.

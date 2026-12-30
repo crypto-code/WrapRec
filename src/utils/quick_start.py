@@ -7,11 +7,9 @@ Run application
 """
 from logging import getLogger
 from itertools import product
-from utils.dataset import RecDataset
-from utils.dataloader import TrainDataLoader, EvalDataLoader
+from utils.data_pipeline import make_loaders
 from utils.logger import init_logger
 from utils.configurator import Config
-from utils.device import evaluation_batch_size
 from utils.utils import init_seed, build_model, get_trainer, dict2str
 import platform
 import os
@@ -28,25 +26,9 @@ def quick_start(model, dataset, config_dict, save_model=True, mg=False, monitor=
     logger.info('██Dir: \t' + os.getcwd() + '\n')
     logger.info(config)
 
-    # load data
-    dataset = RecDataset(config)
-    # print dataset statistics
-    logger.info(str(dataset))
-
-    train_dataset, valid_dataset, test_dataset = dataset.split()
-    logger.info('\n====Training====\n' + str(train_dataset))
-    logger.info('\n====Validation====\n' + str(valid_dataset))
-    logger.info('\n====Testing====\n' + str(test_dataset))
-
-    train_batch_size = int(config['train_batch_size'] or 2048)
-    eval_batch_size = evaluation_batch_size(config, dataset.get_item_num())
-    config['eval_batch_size'] = eval_batch_size
-
-    # wrap into dataloader
-    train_data = TrainDataLoader(config, train_dataset, batch_size=train_batch_size, shuffle=True)
-    (valid_data, test_data) = (
-        EvalDataLoader(config, valid_dataset, additional_dataset=train_dataset, batch_size=eval_batch_size),
-        EvalDataLoader(config, test_dataset, additional_dataset=train_dataset, batch_size=eval_batch_size))
+    train_data, valid_data, test_data = make_loaders(config)
+    if monitor and config.get('protocol', 'sequential') == 'sequential':
+        monitor.sequence_signature = config['sequence_signature']
 
     ############ Dataset loadded, run model
     hyper_ret = []

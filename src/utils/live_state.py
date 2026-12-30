@@ -15,12 +15,11 @@ import time
 from utils.file_io import atomic_open, file_lock
 
 REPORTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'reports')
-DEFAULT_DIR = os.path.join(REPORTS_DIR, 'live')
 GRAPHS_FILE = os.path.join(REPORTS_DIR, 'model_graphs.json')  # kept (unlike reports/live): diagrams of cells already run
 
 
-def live_dir():
-    return os.environ.get('CRAFT_LIVE_DIR') or DEFAULT_DIR
+def live_dir(reports_dir=REPORTS_DIR):
+    return os.environ.get('CRAFT_LIVE_DIR') or os.path.join(reports_dir, 'live')
 
 
 def curves_dir(directory):
@@ -90,9 +89,10 @@ def remember_graph(dataset, model, tag, graph, path=GRAPHS_FILE):
 
 
 class LiveState:
-    def __init__(self, wrapper, queue, device_name='', directory=None):
-        self.dir = directory or live_dir()
+    def __init__(self, wrapper, queue, device_name='', directory=None, reports_dir=REPORTS_DIR):
+        self.dir = directory or live_dir(reports_dir)
         self.curves = curves_dir(self.dir)
+        self.graphs_path = os.path.join(reports_dir, 'model_graphs.json')
         os.makedirs(self.curves, exist_ok=True)
         self.path = os.path.join(self.dir, 'state.json')
         session = os.environ.get('CRAFT_SESSION') or time.strftime('%Y%m%d-%H%M%S')
@@ -154,7 +154,7 @@ class LiveState:
         c = self.s['current']
         try:
             c['graph'] = describe_model(model)
-            remember_graph(c['dataset'], c['model'], self.s.get('wrapper') or 'raw', c['graph'])
+            remember_graph(c['dataset'], c['model'], self.s.get('wrapper') or 'raw', c['graph'], self.graphs_path)
         except Exception as e:  # the diagram must never break training
             c['graph'] = {'error': f'{type(e).__name__}: {e}'}
         self.write(force=True)

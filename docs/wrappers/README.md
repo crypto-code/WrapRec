@@ -12,6 +12,18 @@ Use these guides to pick an existing wrapper or find a pattern for [your own wra
 | [`chase`](chase.md) | A content-history scorer trained on sampled candidates and blended on validation, with optional user-table replacement. | No |
 | [`muse`](muse.md) | CHASE plus score distillation on non-train candidates. | No |
 | [`compass`](compass.md) | CHASE-style scoring with co-purchase graphs, archetype experts and an empirical item prior. | No |
+| [`homology_closure`](homology_closure.md) | Contrasts missing triples according to whether their boundaries are already explained by observed windows. | No |
+| [`companion_filter`](companion_filter.md) | Filters content using excess pairing of the two items preceding an anchor. | No |
+| [`replicated_scattering`](replicated_scattering.md) | Uses multiscale evidence replicated across two disjoint audiences above degree-preserving nulls. | No |
+| [`preference_tomography`](preference_tomography.md) | Estimates a robust content correction from consumers' earlier preference projections. | No |
+
+The last four wrappers run with [MMSeq in the default sequential protocol](../SEQUENTIAL.md). `trivial` and `adapter` support both protocols. Use `--protocol static` for `fusion`, `distill`, `roar`, `chase`, `muse` and `compass`.
+
+### Shared sequential wrapper contract
+
+The [sequential loader](../../src/utils/sequential.py) supplies bounded user histories from the first time period of the interaction file. The [shared input wrapper](../../src/wrappers/_feature_base.py) computes fixed evidence for each modality from those histories. The raw feature rows stay fixed; the wrapper learns a zero-initialized correction and adds it before MMSeq's modality projection. Rows without evidence keep their original features. An arm with no nonzero evidence is skipped and logs its coverage.
+
+`calculate_loss` takes a `[B, L+2]` tensor (padded prefix, positive, negative), then computes the backbone's pairwise loss with the corrected inputs. `full_sort_predict` takes only the `[B, L]` prefix and returns `[B, N]` catalog scores for the evaluator. Training projects only the items requested by the batch. There is no auxiliary loss, score blending or validation gate. Checkpoint reload rebuilds the reference evidence from the same inputs; `replicated_scattering` also stores its fitted coordinates' lift and evidence to preserve the learned map's basis.
 
 ## Notation
 
@@ -37,7 +49,7 @@ The scalar functions are $\operatorname{softplus}(x)=\log(1+\exp x)$ and $\opera
 
 ## Tensor and run conventions
 
-All method tables use `torch.long` IDs and Boolean masks unless stated otherwise. Feature tables, loss components and scores are floating tensors (normally FP32) on the [selected device](../DEVICES.md); each loss component holds one value (`[]` or `[1]`). The evaluation `train_mask` is a `torch.long [2, M]` coordinate list for the $M$ seen user-item pairs in the batch, supplied with `users: torch.long [B]`. Catalog scores in the guides and diagrams are returned **before** the trainer [masks train items and ranks the top items](../RESULTS.md#evaluation-and-metrics).
+All method tables use `torch.long` IDs and Boolean masks unless stated otherwise. Feature tables, loss components and scores are floating tensors (normally FP32) on the [selected device](../DEVICES.md); each loss component holds one value (`[]` or `[1]`). The **static** evaluator passes `users: torch.long [B]` and `train_mask: torch.long [2, M]` for the $M$ seen user-item pairs to exclude. The **sequential** evaluator ranks only the pre-validation catalog and allows repeats. Catalog scores in both protocols are returned before candidate filtering.
 
 Each architecture diagram follows data from inputs to the training objective and prediction scores. Its numbered stages match the guide's **Code mapping** table. Dashed arrows mark optional paths. The colors have the same meaning throughout: **slate** for inputs, **blue** for backbone operations, **violet** for wrapper modules, **amber** for training losses, and **green** for prediction and blend selection. Labels distinguish the roles independently of color.
 

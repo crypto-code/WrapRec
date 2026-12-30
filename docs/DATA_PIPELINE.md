@@ -1,6 +1,6 @@
 # Data preparation and input format
 
-WrapRec reads prepared implicit-feedback interactions and precomputed item features. [`RecDataset`](../src/utils/dataset.py) uses the split label in the file; launchers do not generate a split or encode media.
+WrapRec reads prepared implicit-feedback interactions and precomputed item features. The default [sequential protocol](SEQUENTIAL.md) builds global splits and target-specific prefixes from timestamps in memory. `--protocol static` uses the split label in [`RecDataset`](../src/utils/dataset.py). Neither protocol encodes media.
 
 ## Prepare a dataset
 
@@ -13,7 +13,7 @@ data/baby/
   text_feat.npy
 ```
 
-Provide the `.inter` file and the features that the selected backbone and wrapper need. The BPR pipeline check uses only `baby.inter`. To work without downloading data, the [text wrapper tutorial](CONTRIBUTING.md#prepare-the-demo-inputs) generates an interaction file and both item tables under `data/wrapper_demo/`. Retain the original user and item mappings with your files. Some backbones generate graph caches under `data/<dataset>/cache/`.
+Provide the `.inter` file and the features the backbone and wrapper need. MMSeq needs numeric timestamps and at least one feature table. To work without downloading data, `python scripts/make_demo_data.py` generates timestamped interactions and both feature tables under `data/wrapper_demo/`. The [static text wrapper tutorial](CONTRIBUTING.md#prepare-the-demo-inputs) uses the generator's `--protocol static` option. Retain the original user and item mappings with your files. Some static backbones generate graph caches under `data/<dataset>/cache/`.
 
 ## Interactions and splits
 
@@ -39,6 +39,8 @@ Use numeric arrays with one row per item. Row `j` must describe `itemID=j` in th
 Use `--text_feature_file` or `--vision_feature_file` to select other filenames under the dataset folder. Keep item rows aligned even when the width changes. See [configuration](CLI_REFERENCE.md#configuration) for path overrides and [result reuse](RESULTS.md#repeat-or-resume-a-run) before rerunning with new files.
 
 ## Training batches
+
+The layouts below describe the static loader. For MMSeq, [the sequential loader](../src/utils/sequential.py) yields `[B, L+2]` for training (prefix, positive, negative) and `[B, L]` for evaluation (prefix only). It keeps targets and the eligible catalog in the evaluation view.
 
 Let `B` be the number of rows (or sampled users) in the batch. The trainer passes the result of [`TrainDataLoader`](../src/utils/dataloader.py) directly to `calculate_loss` as a `torch.long` tensor on the configured device. Inspect the backbone's config and preserve its batch when delegating.
 

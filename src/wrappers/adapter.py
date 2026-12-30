@@ -19,6 +19,7 @@ class FeatureAdapterWrapper(FeatureGraphState, GeneralRecommenderWrapper):
 
     hp: wrapper_rank (64; 0 = dense), wrapper_graph_refresh (5; 0 = never)."""
     side = 'input'
+    protocols = ('static', 'sequential')
 
     @classmethod
     def supports(cls, backbone, config):

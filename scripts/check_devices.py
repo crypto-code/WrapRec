@@ -17,19 +17,18 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT)]
 
 import torch
 
-from main import ALL_MODELS
-from make_demo_data import DATASET, make_demo_data
+from main import ALL_MODELS, SEQUENTIAL_MODELS
+from make_demo_data import DATASET, SEQ_CUTOFFS, make_demo_data, make_sequential_demo
 from utils.configurator import Config
-from utils.dataset import RecDataset
-from utils.dataloader import EvalDataLoader, TrainDataLoader
+from utils.data_pipeline import make_loaders
 from utils.device import resolve_device
 from utils.results_store import load_state_strict
 from utils.utils import build_model, init_seed
-from wrappers import WrapperNotSupported, available_wrappers
+from wrappers import WrapperNotSupported, available_wrappers, get_wrapper
 
 
-def run_case(model_name, wrapper, dataset, root, device, *, steps, extra=None):
-    settings = dict(device=device, data_path=str(root) + os.sep, wrapper=wrapper,
+def run_case(model_name, wrapper, dataset, root, device, *, steps, protocol='sequential', extra=None):
+    settings = dict(device=device, data_path=str(root) + os.sep, wrapper=wrapper, protocol=protocol,
                     train_batch_size=16, eval_batch_size=8, seed=999)
     if wrapper:
         # Exercise the default operators (including Mamba, rotation, and auto c)
@@ -44,9 +43,7 @@ def run_case(model_name, wrapper, dataset, root, device, *, steps, extra=None):
     for key in config['hyper_parameters']:
         if isinstance(config[key], list):
             config[key] = config[key][0]
-    train, valid, _ = RecDataset(config).split()
-    train_loader = TrainDataLoader(config, train, batch_size=config['train_batch_size'], shuffle=True)
-    val_loader = EvalDataLoader(config, valid, additional_dataset=train, batch_size=config['eval_batch_size'])
+    train_loader, val_loader, _ = make_loaders(config)
     init_seed(config['seed'])
     train_loader.pretrain_setup()
     model = build_model(config, train_loader)
@@ -57,11 +54,15 @@ def run_case(model_name, wrapper, dataset, root, device, *, steps, extra=None):
         model.eval()
         with torch.no_grad():
             scores = model.full_sort_predict(batch)
-            assert scores.device == batch[0].device and scores.is_floating_point()
-            assert scores.shape == (batch[0].numel(), model.n_items)
+            users = batch if protocol == 'sequential' else batch[0]
+            assert scores.device == users.device and scores.is_floating_point()
+            assert scores.shape == (len(users), model.n_items)
             assert torch.isfinite(scores).all()
-            scores[batch[1][0], batch[1][1]] = -1e10
-            top = scores.topk(20, dim=1).indices
+            if protocol == 'sequential':
+                top = val_loader.catalog[scores.index_select(1, val_loader.catalog).topk(20, dim=1).indices]
+            else:
+                scores[batch[1][0], batch[1][1]] = -1e10
+                top = scores.topk(20, dim=1).indices
             assert top.device == scores.device
         return scores.cpu()
 
@@ -109,7 +110,8 @@ def run_case(model_name, wrapper, dataset, root, device, *, steps, extra=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', default='auto')
-    parser.add_argument('--models', nargs='+', default=ALL_MODELS)
+    parser.add_argument('--protocol', choices=('static', 'sequential'), default='sequential')
+    parser.add_argument('--models', nargs='+')
     parser.add_argument('--wrapper', nargs='+', help='Check only these wrappers on the selected models')
     parser.add_argument('--baselines-only', action='store_true')
     parser.add_argument('--matrix', action='store_true', help='Check all registered wrappers against all selected models')
@@ -123,13 +125,20 @@ def main():
         parser.error(str(exc))
     if args.steps < 1:
         parser.error('--steps must be positive')
+    sequential = args.protocol == 'sequential'
+    args.models = args.models or (SEQUENTIAL_MODELS if sequential else ALL_MODELS)
+    if sequential and any(name not in SEQUENTIAL_MODELS for name in args.models):
+        parser.error('Use MMSeq for the sequential check or --protocol static for the original models')
     torch.set_num_threads(2)
-    print(f'PyTorch {torch.__version__}; device={device}; implicit MPS fallback disabled', flush=True)
+    print(f'PyTorch {torch.__version__}; device={device}; protocol={args.protocol}; implicit MPS fallback disabled',
+          flush=True)
 
     cases = [] if args.wrapper else [(m, None, {}) for m in args.models]
     if args.wrapper or not args.baselines_only:
-        wrappers = args.wrapper or [*available_wrappers(), 'adapter+distill']
-        models = args.models if args.matrix or args.wrapper else ['VBPR']
+        wrappers = args.wrapper or [w for w in available_wrappers() if args.protocol in get_wrapper(w).protocols]
+        if not args.wrapper and not sequential:
+            wrappers.append('adapter+distill')
+        models = args.models if args.matrix or args.wrapper else ['MMSeq' if sequential else 'VBPR']
         cases.extend((m, w, {}) for w in wrappers for m in models)
     if not args.wrapper and not args.data_dir:
         if 'LayerGCN' in args.models:
@@ -148,12 +157,14 @@ def main():
                     (root / dataset / name).symlink_to(source)
         else:
             dataset = DATASET
-            make_demo_data(root)
+            (make_sequential_demo if sequential else make_demo_data)(root)
         for model, wrapper, extra in cases:
             start = time.monotonic()
             label = f'{model}/{wrapper or "raw"}' + (f' {extra}' if extra else '')
             try:
-                run_case(model, wrapper, dataset, root, device, steps=args.steps, extra=extra)
+                fixture = {'seq_cutoffs': SEQ_CUTOFFS} if sequential and not args.data_dir else {}
+                run_case(model, wrapper, dataset, root, device, steps=args.steps, protocol=args.protocol,
+                         extra={**fixture, **extra})
                 print(f'PASS {label} ({time.monotonic() - start:.2f}s)', flush=True)
                 passes += 1
             except WrapperNotSupported as exc:

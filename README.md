@@ -9,7 +9,7 @@ WrapRec is a wrapper framework for multimodal recommender backbones. It wraps an
 
 Built on [MMRec](https://github.com/enoche/MMRec).
 
-**Researcher docs:** [Quick start](docs/README.md) · [Devices and MPS](docs/DEVICES.md) · [Add a wrapper](docs/CONTRIBUTING.md) · [Wrapper inputs and outputs](docs/WRAPPERS.md#contract) · [Built-in implementations](docs/wrappers/README.md)
+**Researcher docs:** [Quick start](docs/README.md) · [Sequential experiments](docs/SEQUENTIAL.md) · [Devices and MPS](docs/DEVICES.md) · [Add a wrapper](docs/CONTRIBUTING.md) · [Built-in implementations](docs/wrappers/README.md)
 
 The same backbone is trained on its raw features (**baseline**) versus the same backbone inside a **wrapper** that is trained together with it from scratch (**improved**). Two scripts produce two kinds of reports.
 
@@ -24,11 +24,11 @@ Four Amazon 5-core datasets, with the benchmark's fixed train/validation/test sp
 | Clothing | 39,387 | 23,033 | 278,677 | 99.9693% |
 | Elec | 192,403 | 63,001 | 1,689,188 | 99.9861% |
 
-The experiment registry has 21 models: 17 feature-using backbones (ItemKNNCBF, VBPR, GRCN, MGCN, MSCA, MVGAE, SLMRec, SMORE, MMGCN, FREEDOM, PGL, DualGNN, BM3, LGMRec, DRAGON, MMGCF, LATTICE) make up the multimodal suite, and 4 ID-only models (BPR, LightGCN, LayerGCN, SELFCFED_LGN) serve as controls. See [backbone selection](docs/BASELINES.md#choose-a-backbone) for how their inputs differ.
+The static benchmark has 21 models: 17 feature-using backbones (ItemKNNCBF, VBPR, GRCN, MGCN, MSCA, MVGAE, SLMRec, SMORE, MMGCN, FREEDOM, PGL, DualGNN, BM3, LGMRec, DRAGON, MMGCF, LATTICE) and 4 ID-only models (BPR, LightGCN, LayerGCN, SELFCFED_LGN). [Backbone selection](docs/BASELINES.md#choose-a-backbone) covers their inputs. The separate [sequential protocol](docs/SEQUENTIAL.md) uses MMSeq and rebuilds global temporal splits from the same timestamped files.
 
-## Baseline results (Recall@20 / NDCG@20)
+## Static baseline results (Recall@20 / NDCG@20)
 
-Test results of the 21 models on raw features (`reports/baseline.md`, `reports/baseline_results.json`, 84 records; Recall/NDCG@10/50 are in the report).
+Test results of the 21 models on raw features (`reports/baseline.md`, `reports/baseline_results.json`, 84 records). These scores are for the original fixed splits. Sequential comparison needs fresh raw MMSeq baselines.
 
 | Model | Baby | Sports | Clothing | Elec |
 | :--- | :---: | :---: | :---: | :---: |
@@ -61,18 +61,18 @@ python3 -m venv .venv  # Use Python 3.12 on Intel macOS.
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 
-./run_baseline.sh                                     # raw backbones, all models x all datasets -> reports/baseline.md
-./run_improved.sh --wrapper adapter -m VBPR -d baby   # one backbone with a feature adapter    -> reports/adapter_results.md
-./run_improved.sh --wrapper trivial -m VBPR -d baby   # one model, one dataset (parity check: equals the baseline)
-./run_improved.sh --wrapper adapter+distill -m "MGCN FREEDOM" -d baby   # stacked wrappers, inner first
-./run_improved.sh --wrapper compass -m multimodal     # the 17 feature-reading backbones x all datasets (chase / muse work the same way)
+./run_baseline.sh -d baby                            # raw MMSeq, next-item prediction
+./run_improved.sh --wrapper companion_filter -d baby # same protocol and backbone, with feature correction
+./run_improved.sh --wrapper trivial -d baby          # pass-through parity control
+./run_baseline.sh --protocol static -m VBPR -d baby  # original static benchmark
+./run_improved.sh --protocol static --wrapper adapter+distill -m "MGCN FREEDOM" -d baby
 ```
 
 - Finished cells are not retrained: a result already stored in `reports/` is reused (`--force_retrain` redoes it).
 - `run_improved.sh` uses each cell's hyper-parameters from `run_baseline.sh`, so the wrapper is the only difference.
 - Wrapper options are passed as `--cfg wrapper_<key>=VALUE`.
-- Weights are saved to `saved/baseline/` and `saved/<wrapper>/` (a stack `a+b` goes to `saved/a_b/`).
-- Paired significance tests against the baseline: `python scripts/eval_significance.py --wrapper adapter`.
+- Sequential results and weights live under `reports/sequential/<group>/` and `saved/sequential/<group>/`. The default group is `default`.
+- Paired sequential comparison: `python scripts/eval_significance.py --wrapper companion_filter -d baby`.
 - Needs bash >= 4 (`brew install bash` on macOS).
 - Both launchers accept [`--jobs N`](docs/CLI_REFERENCE.md#run-cells-in-parallel) to run several model–dataset pairs at once. The default is one job.
 - Device selection defaults to CUDA -> MPS -> CPU. Pass `--device mps` to require Metal or `--device cpu` to force CPU.
@@ -83,7 +83,7 @@ Both scripts also open a live dashboard (default `http://127.0.0.1:8765`, the ne
 
 A wrapper is a `GeneralRecommender` that holds another one (`self.backbone`) and controls its loss and prediction. Compatible wrappers can be stacked (`--wrapper a+b`).
 
-`./run_improved.sh --help` lists the registered wrappers. There are eight:
+`./run_improved.sh --help` lists the registered wrappers. The original eight general-purpose wrappers are below. The [four collaborative wrapper guides](docs/wrappers/README.md#shared-sequential-wrapper-contract) cover feature corrections for MMSeq.
 
 | Wrapper | Acts on | Stackable | What it does |
 | :--- | :--- | :---: | :--- |
@@ -102,7 +102,7 @@ Notes on the content-scorer wrappers (`chase`, `muse`, `compass`):
 - Options are `--cfg wrapper_<key>=VALUE`; each wrapper's docstring lists its keys. For COMPASS the main switches are `cop` (co-purchase), `route` (archetypes), `prior`, `rank`, `archetypes`, `top_k` and `kd_weight`; `cop=0 route=0` reduces it to the plain scorer.
 - Backbones trained without negative sampling (BM3) get one random negative per user in the scorer's loss.
 - Formulations and code walkthroughs: [CHASE](docs/wrappers/chase.md), [MUSE](docs/wrappers/muse.md), and [COMPASS](docs/wrappers/compass.md).
-- `python scripts/eval_significance.py --wrapper compass --vs muse` pairs two wrappers instead of a wrapper against the baseline.
+- `python scripts/eval_significance.py --protocol static --wrapper compass --vs muse` pairs two static wrappers instead of using the raw baseline.
 
 To add your own wrapper, follow the [runnable tutorial](docs/CONTRIBUTING.md) and check the [method and tensor contracts](docs/WRAPPERS.md#contract).
 

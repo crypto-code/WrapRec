@@ -168,5 +168,5 @@ The [CHASE settings](chase.md#configuration) apply to the history encoder, loss 
 Use `cop=0 route=0` for the base CHASE-style scorer without these additions. `rank=0` disables expert residuals without disabling the router. With both the graph path and routed prior off, `_compose` returns raw scores and a zero routing placeholder; in this branch the balance term does not train the router.
 
 ```bash
-./run_improved.sh --wrapper compass -m VBPR -d baby --cfg wrapper_folds=4
+./run_improved.sh --protocol static --wrapper compass -m VBPR -d baby --cfg wrapper_folds=4
 ```

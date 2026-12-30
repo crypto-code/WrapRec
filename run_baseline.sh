@@ -1,25 +1,22 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # WrapRec: Baseline Runner
-# Stores the optimal model hyperparameters and trains the recommenders on the raw
-# features (python main.py -m ... -d ...). Checkpoints go to saved/baseline/, results to
-# reports/baseline_results.json and reports/baseline.md.
+# Trains raw MMSeq by default. Sequential artifacts go to saved/sequential/<group>/
+# and reports/sequential/<group>/. Use --protocol static for the original models,
+# checkpoints in saved/baseline/ and the original baseline reports.
 # ./run_improved.sh trains the same models, with the same hyperparameters (read
 # via --print-args below), wrapped by a wrapper from src/wrappers/.
 #
-# With no -m / -d it covers ALL models on ALL datasets. A cell whose result is already
-# stored is skipped, never retrained: results are looked up in reports/baseline_results.json,
-# then in the report's own table (reports/baseline.md), so the 84 shipped baseline records
-# (21 models x 4 datasets) need no checkpoints. --force_retrain re-runs everything.
+# With no -m / -d it covers the active model suite on all four datasets. Completed
+# cells reuse results from the selected protocol and run group. --force_retrain re-runs them.
 # The live dashboard shows the stored results and model diagrams even when every cell is skipped.
 #
 # Usage Examples:
-#   ./run_baseline.sh                         # all models x all datasets (stored cells are skipped)
-#   ./run_baseline.sh -m FREEDOM -d sports
-#   ./run_baseline.sh -m "FREEDOM BM3" -d sports
-#   ./run_baseline.sh -m FREEDOM -d "sports baby clothing elec"
-#   ./run_baseline.sh -m all -d sports
-#   ./run_baseline.sh -m multimodal -d baby
+#   ./run_baseline.sh                         # MMSeq on all four datasets
+#   ./run_baseline.sh -d sports --run-group comparison
+#   ./run_baseline.sh --protocol static -m FREEDOM -d sports
+#   ./run_baseline.sh --protocol static -m "FREEDOM BM3" -d sports
+#   ./run_baseline.sh --protocol static -m all -d sports
 # ==============================================================================
 
 set -e
@@ -52,11 +49,13 @@ ALL_MODELS="BPR LightGCN LayerGCN SELFCFED_LGN ItemKNNCBF VBPR GRCN MGCN MSCA MV
 ALL_DATASETS="baby clothing sports elec"
 
 # Defaults
-MODELS="$ALL_MODELS"      # default: everything (-m / -d narrow it down)
+MODELS="all"             # static or sequential model suite (-m narrows it down)
 DATASETS="$ALL_DATASETS"
+PROTOCOL=sequential
+RUN_GROUP=default
 EPOCHS=1000
 STOPPING_STEP=15
-BATCH_SIZE=2048
+BATCH_SIZE=""
 LR=0.001
 EXTRA_ARGS=()
 DASHBOARD=1
@@ -227,15 +226,15 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         --all-models)
-            MODELS="$ALL_MODELS"
+            MODELS=all
             shift
             ;;
         --all-multimodal)
-            MODELS="$ALL_MULTIMODAL_MODELS"
+            MODELS=multimodal
             shift
             ;;
         --all-cf)
-            MODELS="$ALL_CF_MODELS"
+            MODELS=cf
             shift
             ;;
         --all-datasets)
@@ -253,6 +252,12 @@ while [[ $# -gt 0 ]]; do
         --keep-dashboard)
             DASH_KEEP=1
             shift
+            ;;
+        --protocol)
+            PROTOCOL="$2"; shift 2
+            ;;
+        --run-group)
+            RUN_GROUP="$2"; shift 2
             ;;
         -j|--jobs)
             if [[ $# -lt 2 ]]; then echo "--jobs needs a positive integer" >&2; exit 2; fi
@@ -300,14 +305,16 @@ while [[ $# -gt 0 ]]; do
             echo "Usage: ./run_baseline.sh [OPTIONS]"
             echo ""
             echo "Execution Targets:"
-            echo "  --all-models         Run all 21 models (CF & Multimodal, efficiency-ordered)"
-            echo "  --all-multimodal     Run all 17 Multimodal models (efficiency-ordered)"
-            echo "  --all-cf             Run all 4 ID-only Collaborative Filtering baselines"
+            echo "  --all-models         Active suite: MMSeq (sequential) or all 21 static models"
+            echo "  --all-multimodal     MMSeq (sequential) or all 17 multimodal static models"
+            echo "  --all-cf             All 4 ID-only baselines; requires --protocol static"
             echo "  --all-datasets       Run across all 4 datasets (baby clothing sports elec)"
+            echo "  --protocol MODE      sequential (default, MMSeq) or static"
+            echo "  --run-group NAME     Sequential report/checkpoint group (default: default)"
             echo "  -m, --models STR     Specific model(s) (e.g. 'FREEDOM', 'BM3', 'all', 'multimodal', 'cf'); default: all"
             echo "  -d, --datasets STR   Specific dataset(s) (e.g. 'sports', 'baby', 'all'); default: all"
             echo "  -j, --jobs N         Run up to N model/dataset pairs concurrently (default: 1)"
-            echo "  Cells with a stored result (baseline_results.json / baseline.md) are skipped, not retrained"
+            echo "  Cells with a stored result for the current protocol and group are reused"
             echo "  --no-dashboard       Do not start the live web dashboard (default: http://127.0.0.1:8765, or the next free port; --dashboard-port N = first port tried)"
             echo "                       After the runs it stays up until q / Ctrl-C (--keep-dashboard: also without a terminal)"
             echo "  --force_retrain      Ignore existing checkpoints and restart from epoch 0"
@@ -318,7 +325,7 @@ while [[ $# -gt 0 ]]; do
             echo "Training Controls:"
             echo "  -e, --epochs INT     Max epochs (default: 1000)"
             echo "  -s, --stopping INT   Early stopping patience (default: 15)"
-            echo "  -b, --batch_size INT Training batch size (default: 2048)"
+            echo "  -b, --batch_size INT Training batch size (default: 2048 static, 256 sequential)"
             echo "  --lr FLOAT           Learning rate (default: 0.001)"
             exit 0
             ;;
@@ -330,17 +337,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Expand keywords if specified via -m or -d
-case "${MODELS,,}" in
-    all)
-        MODELS="$ALL_MODELS"
-        ;;
-    multimodal)
-        MODELS="$ALL_MULTIMODAL_MODELS"
-        ;;
-    cf)
-        MODELS="$ALL_CF_MODELS"
-        ;;
-esac
+if [[ "$PROTOCOL" == sequential ]]; then
+    case "${MODELS,,}" in all|multimodal) MODELS=MMSeq ;; esac
+    BATCH_SIZE="${BATCH_SIZE:-256}"
+else
+    case "${MODELS,,}" in all) MODELS="$ALL_MODELS" ;; multimodal) MODELS="$ALL_MULTIMODAL_MODELS" ;; cf) MODELS="$ALL_CF_MODELS" ;; esac
+    BATCH_SIZE="${BATCH_SIZE:-2048}"
+fi
 
 if [ "${DATASETS,,}" = "all" ]; then
     DATASETS="$ALL_DATASETS"
@@ -348,6 +351,7 @@ fi
 
 echo "=================================================================="
 echo "  WrapRec Baseline Runner (raw features)"
+echo "  Protocol: $PROTOCOL"
 echo "  Models:   $MODELS"
 echo "  Datasets: $DATASETS"
 echo "  Epochs:   $EPOCHS (patience: $STOPPING_STEP)"
@@ -360,4 +364,5 @@ if [[ "$DASHBOARD" == 0 ]]; then QUEUE_OPTIONS+=(--no-dashboard); fi
 if [[ "${DASH_KEEP:-0}" == 1 ]]; then QUEUE_OPTIONS+=(--keep-dashboard); fi
 exec "$PYTHON" "$WORKDIR/scripts/run_queue.py" --models "$MODELS" --datasets "$DATASETS" --jobs "$JOBS" \
     --epochs "$EPOCHS" --stopping-step "$STOPPING_STEP" --batch-size "$BATCH_SIZE" --lr "$LR" \
+    --protocol "$PROTOCOL" --run-group "$RUN_GROUP" \
     --dashboard-port "$DASHBOARD_PORT" "${QUEUE_OPTIONS[@]}" -- "${EXTRA_ARGS[@]}"
