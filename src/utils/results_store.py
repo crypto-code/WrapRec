@@ -38,13 +38,11 @@ def mode_of(wrapper):
     return (wrapper or 'raw').lower()
 
 
-def artifact_scope(protocol='sequential', group='default'):
-    """Subdirectory shared by reports, checkpoints, dashboard and paired scoring."""
-    if protocol == 'static' and group == 'default':
-        return ''
-    if protocol != 'sequential' or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', group):
-        raise ValueError('--run-group is for --protocol sequential; use only letters, digits, _ and -')
-    return os.path.join('sequential', group)
+def artifact_scope(group='default'):
+    """Namespace leave-one-out artifacts away from older evaluation results."""
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', group):
+        raise ValueError('--run-group accepts letters, digits, _ and -')
+    return os.path.join('next_item', group)
 
 
 def stem(mode):
@@ -159,12 +157,10 @@ def recover_record(root, model, dataset, mode):
                'recall@10': f(test, 'recall@10'), 'recall@20': f(test, 'recall@20'), 'recall@50': f(test, 'recall@50'),
                'ndcg@10': f(test, 'ndcg@10'), 'ndcg@20': f(test, 'ndcg@20'), 'ndcg@50': f(test, 'ndcg@50'),
                'precision@20': f(test, 'precision@20'), 'map@20': f(test, 'map@20'), 'status': '✓ CONVERGED'}
-        if ck.get('config', {}).get('protocol') == 'sequential':
-            if not test:
-                return None  # finished training but the one final test pass has not been saved
-            rec['protocol'] = 'sequential'
-            rec['sequence_signature'] = ck['config']['sequence_signature']
-            rec['run_group'] = ck['config'].get('run_group', 'default')
+        if not test or not ck.get('config', {}).get('next_item_signature'):
+            return None  # legacy checkpoint, or no final leave-one-out test result yet
+        rec['next_item_signature'] = ck['config']['next_item_signature']
+        rec['run_group'] = ck['config'].get('run_group', 'default')
     except Exception:
         return None
     if is_done(rec):
@@ -244,12 +240,12 @@ def load_results(reports_dir, mode):
 
 
 def is_done(record):
-    """A usable finished result (not failed/skipped, non-zero recall)."""
+    """A usable finished result, including a measured zero from leave-one-out."""
     try:
         if not record or record.get('status') not in OK_STATUS:
             return False
         score = float(record.get('recall@20', 0.0))
-        return isfinite(score) and (score > 0.0 or record.get('protocol') == 'sequential')
+        return isfinite(score) and (score > 0.0 or bool(record.get('next_item_signature')))
     except (TypeError, ValueError):
         return False
 

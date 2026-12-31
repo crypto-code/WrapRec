@@ -6,7 +6,7 @@ A wrapper is a PyTorch module around a [`GeneralRecommender`](../src/common/abst
 
 Create a class derived from [`GeneralRecommenderWrapper`](../src/wrappers/base.py), and apply `@register_wrapper("name")` with a unique lowercase CLI ID. Put the class in a `.py` file directly under `src/wrappers/`, with no leading underscore. `raw` is the baseline tag; `+` separates stack members. Keep optional dependencies out of module-level imports if they would prevent discovery of other wrappers.
 
-Declare supported batch layouts with `protocols = ('sequential',)`, `('static',)`, or both. The base class declares static for legacy wrappers; sequential is the default at launch. The [sequential input wrappers](wrappers/README.md#shared-sequential-wrapper-contract) show how to accept prefix batches and correct requested feature rows for MMSeq.
+The [leave-one-out evaluator](NEXT_ITEM.md) preserves each backbone's native input. The [collaborative input wrappers](wrappers/README.md#shared-input-wrapper-contract) show how to compute corrections from pre-held-out training histories and install them before native model calls.
 
 ### Constructor inputs
 
@@ -15,7 +15,7 @@ WrapRec instantiates the class as `Wrapper(config, dataloader, backbone)`:
 | Argument | Type and contents |
 | --- | --- |
 | `config` | The shared, resolved [`Config`](../src/utils/configurator.py), accessed as `config['key']` or `config.get('key', default)`. It includes the model and dataset IDs, wrapper spec, resolved device, seed, loader flags such as `use_neg_sampling`, backbone/trainer settings, and any `wrapper_*` overrides. The same object goes to the backbone, every wrapper in the stack, and the trainer. |
-| `dataloader` | The active **training** loader. The [sequential loader](../src/utils/sequential.py) exposes bounded earlier `reference_sequences`. The [static loader](../src/utils/dataloader.py) exposes train rows and `inter_matrix(form="coo")`. Validation/test loaders are not constructor inputs. |
+| `dataloader` | The [native loader](../src/utils/dataloader.py) over the visible history snapshot. It exposes `inter_matrix(form="coo")` and original training `reference_sequences`. Held-out test labels are not constructor inputs. |
 | `backbone` | An initialized `GeneralRecommender` (or the immediate inner wrapper in a stack) on the resolved device. It exposes catalog size, loss/scoring methods, and optional modality and user-table hooks. A fresh run starts with a newly built backbone. |
 
 Call `super().__init__(config, dataloader, backbone)` if you override the constructor. It returns `None`, stores `self.config`, registers `self.backbone` as a child module, copies `n_users`, `n_items`, `device`, `batch_size`, `USER_ID`, `ITEM_ID`, and `NEG_ITEM_ID`, and delegates unknown attributes to the inner model. Save references to any data you need beyond construction and create trainable modules before the optimizer is built.
@@ -26,8 +26,8 @@ Let `U` be the number of users, `N` the catalog size, and `B` the size of the cu
 
 | Method | Input | Required return value |
 | --- | --- | --- |
-| `calculate_loss(self, interaction)` | Sequential: `torch.long [B,L+2]` (prefix, positive, negative). Static: typically `[3,B]` in user/positive/negative order; see [training batches](DATA_PIPELINE.md#training-batches) for alternatives. | A finite scalar floating tensor or tuple of scalar terms on the scoring device. The trainer backpropagates their sum. |
-| `full_sort_predict(self, interaction)` | Sequential: `torch.long [B,L]` prefixes. Static: `[users, train_mask]` as in [evaluation batches](DATA_PIPELINE.md#evaluation-batches). | A writable floating score tensor `[B,N]` with larger scores ranked higher. The evaluator filters candidates according to the protocol. Return fresh scores or clone a shared tensor before returning it. |
+| `calculate_loss(self, interaction)` | Typically `[3,B]` in user/positive/negative order; see [training batches](DATA_PIPELINE.md#training-batches) for alternatives. | A finite scalar floating tensor or tuple of scalar terms on the scoring device. The trainer backpropagates their sum. |
+| `full_sort_predict(self, interaction)` | `[users, empty_mask]` as in [evaluation batches](DATA_PIPELINE.md#evaluation-batches). | A floating score tensor `[B,N]`. The evaluator ranks the train-observed catalog, allowing repeats. |
 
 The trainer calls the loss in train mode and evaluates scores in eval mode under `torch.no_grad()`. Use `self.backbone_loss(interaction)` and `self.backbone_scores(interaction)` to call the immediate inner model. They return its loss and scores unchanged. Pass the original batch when delegating and keep any wrapper-specific remapping in your own computation. `inner_backbone()` returns the base model at the bottom of a stack if you need to inspect it.
 
@@ -59,7 +59,7 @@ For a [device-portable wrapper](DEVICES.md#what-runs-on-mps), keep IDs as `torch
 
 ## Stack wrappers
 
-`--protocol static --wrapper adapter+distill` means `Distill(Adapter(backbone))` in the static protocol. The registry checks every wrapper's protocol and `supports` method against the fresh, unwrapped backbone before constructing the stack. Each constructor then receives the immediate inner model. `--cfg wrapper_<key>=...` is shared across the stack.
+`--wrapper adapter+distill` means `Distill(Adapter(backbone))`. The registry checks each wrapper's `supports` method against the fresh, unwrapped backbone before constructing the stack. Each constructor then receives the immediate inner model. `--cfg wrapper_<key>=...` is shared across the stack.
 
 A stack can pass the registry checks and still be an invalid experiment. For example, a head can snapshot features in its constructor while an inner adapter later changes them, or a training-time scorer can require gradients through a prediction method that uses a detached cache. Verify your combination's data and gradient paths in the actual stack order.
 

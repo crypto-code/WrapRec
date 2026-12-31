@@ -17,13 +17,13 @@ Use these guides to pick an existing wrapper or find a pattern for [your own wra
 | [`replicated_scattering`](replicated_scattering.md) | Uses multiscale evidence replicated across two disjoint audiences above degree-preserving nulls. | No |
 | [`preference_tomography`](preference_tomography.md) | Estimates a robust content correction from consumers' earlier preference projections. | No |
 
-The last four wrappers run with [MMSeq in the default sequential protocol](../SEQUENTIAL.md). `trivial` and `adapter` support both protocols. Use `--protocol static` for `fusion`, `distill`, `roar`, `chase`, `muse` and `compass`.
+All wrappers use [chronological leave-one-out evaluation](../NEXT_ITEM.md). The last four act on multimodal backbones, including FREEDOM, through the shared input hook.
 
-### Shared sequential wrapper contract
+### Shared input wrapper contract
 
-The [sequential loader](../../src/utils/sequential.py) supplies bounded user histories from the first time period of the interaction file. The [shared input wrapper](../../src/wrappers/_feature_base.py) computes fixed evidence for each modality from those histories. The raw feature rows stay fixed; the wrapper learns a zero-initialized correction and adds it before MMSeq's modality projection. Rows without evidence keep their original features. An arm with no nonzero evidence is skipped and logs its coverage.
+The [dataset](../../src/utils/dataset.py) supplies bounded training histories before the two held-out events, even when the test scorer can see the penultimate event. The [shared input wrapper](../../src/wrappers/_feature_base.py) computes fixed evidence and learns a zero-initialized correction. It installs corrected tables before native loss and scoring calls, retaining any trainable feature weights of the backbone. Rows without evidence keep their underlying features. An arm with no nonzero evidence logs its coverage and is skipped.
 
-`calculate_loss` takes a `[B, L+2]` tensor (padded prefix, positive, negative), then computes the backbone's pairwise loss with the corrected inputs. `full_sort_predict` takes only the `[B, L]` prefix and returns `[B, N]` catalog scores for the evaluator. Training projects only the items requested by the batch. There is no auxiliary loss, score blending or validation gate. Checkpoint reload rebuilds the reference evidence from the same inputs; `replicated_scattering` also stores its fitted coordinates' lift and evidence to preserve the learned map's basis.
+Trainable backbones keep their native loss. The closed-form ItemKNNCBF is unchanged in the raw arm; a wrapped arm fits the correction with a sampled cosine ranking loss and uses corrected kNN weights at prediction. There is no score blending or validation gate for these four wrappers. `wrapper_graph_refresh=0` retains the native feature-graph structure; a positive interval rebuilds supported graphs from original features plus the current correction, then checkpoints that graph. `replicated_scattering` also saves its fitted lift and evidence to preserve the coordinate basis.
 
 ## Notation
 
@@ -49,11 +49,11 @@ The scalar functions are $\operatorname{softplus}(x)=\log(1+\exp x)$ and $\opera
 
 ## Tensor and run conventions
 
-All method tables use `torch.long` IDs and Boolean masks unless stated otherwise. Feature tables, loss components and scores are floating tensors (normally FP32) on the [selected device](../DEVICES.md); each loss component holds one value (`[]` or `[1]`). The **static** evaluator passes `users: torch.long [B]` and `train_mask: torch.long [2, M]` for the $M$ seen user-item pairs to exclude. The **sequential** evaluator ranks only the pre-validation catalog and allows repeats. Catalog scores in both protocols are returned before candidate filtering.
+All method tables use `torch.long` IDs and Boolean masks unless stated otherwise. Feature tables, loss components and scores are floating tensors on the [selected device](../DEVICES.md). Evaluation passes `users: torch.long [B]` and an empty `[2, 0]` mask. The evaluator ranks only train-observed catalog items and allows repeats. The backbone returns scores before candidate filtering.
 
 Each architecture diagram follows data from inputs to the training objective and prediction scores. Its numbered stages match the guide's **Code mapping** table. Dashed arrows mark optional paths. The colors have the same meaning throughout: **slate** for inputs, **blue** for backbone operations, **violet** for wrapper modules, **amber** for training losses, and **green** for prediction and blend selection. Labels distinguish the roles independently of color.
 
-Catalog row standardization uses the sample variance, so it assumes at least two items. The validation-auto blend in CHASE, MUSE, COMPASS, and ROAR uses [a fixed top 20](../../src/wrappers/modules/common.py#L41-L46), so a smaller fixture needs a numeric `wrapper_c` and a compatible trainer `topk`.
+Catalog row standardization uses the sample variance, so it assumes at least two items. The validation-auto blend in CHASE, MUSE, COMPASS, and ROAR ranks [up to 20 train-observed items](../../src/wrappers/modules/common.py). Set a compatible trainer `topk` on small fixtures.
 
 [Stacking](../WRAPPERS.md#stack-wrappers) applies wrappers from inner to outer. Settings shown without a prefix in the tables use `--cfg wrapper_<key>=VALUE`. The [optimizer](../../src/common/trainer.py#L116-L133) can use separate learning rate and weight decay for wrapper parameters via `wrapper_lr` and `wrapper_wd`; absent overrides, `trivial`, `adapter`, `fusion`, and `distill` inherit the backbone settings. The other guides list their own optimizer defaults.
 

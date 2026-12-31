@@ -18,13 +18,13 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT)]
 
-from main import ALL_MODELS, SEQUENTIAL_MODELS, parse_list_arg
+from main import ALL_MODELS, parse_list_arg
 from utils.file_io import atomic_open
 from utils.results_store import artifact_scope
 
 
 def queue_cells(models, datasets):
-    canonical = {model.lower(): model for model in ALL_MODELS + SEQUENTIAL_MODELS}
+    canonical = {model.lower(): model for model in ALL_MODELS}
     seen = set()
     for dataset in parse_list_arg(datasets.split()):
         for name in parse_list_arg(models.split()):
@@ -96,7 +96,7 @@ def run(args, forwarded):
     live_dir = None
     log_dir = None
     cancelled = 0
-    reports = ROOT / 'reports' / artifact_scope(args.protocol, args.run_group)
+    reports = ROOT / 'reports' / artifact_scope(args.run_group)
 
     def interrupt(signum, _frame):
         nonlocal cancelled
@@ -164,7 +164,7 @@ def run(args, forwarded):
                     ['bash', str(ROOT / 'run_baseline.sh'), '--print-args', model, dataset], cwd=ROOT, text=True)
                 cmd = [sys.executable, '-u', str(ROOT / 'main.py'), '-m', model, '-d', dataset,
                        '-e', args.epochs, '--stopping_step', args.stopping_step, '-b', args.batch_size, '--lr', args.lr,
-                       '--protocol', args.protocol, '--run-group', args.run_group,
+                       '--run-group', args.run_group,
                        *shlex.split(model_args)]
                 if args.wrapper:
                     cmd += ['--wrapper', args.wrapper]
@@ -226,7 +226,7 @@ def run(args, forwarded):
                         [sys.executable, '-u', str(ROOT / 'scripts/eval_significance.py'),
                          '--wrapper', cell['wrapper'], '-m', cell['model'], '-d', cell['dataset'],
                          '--checkpoint_dir', cell['checkpoint_dir'], '--device', cell['device'],
-                         '--protocol', cell.get('protocol', 'static'), '--run-group', cell.get('run_group', 'default'),
+                         '--run-group', cell.get('run_group', 'default'),
                          *data_args],
                         cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
                     )
@@ -259,7 +259,6 @@ def main():
     parser.add_argument('--models', required=True)
     parser.add_argument('--datasets', required=True)
     parser.add_argument('--wrapper', type=lambda s: s.strip().lower())
-    parser.add_argument('--protocol', choices=('static', 'sequential'), default='sequential')
     parser.add_argument('--run-group', default='default')
     parser.add_argument('--jobs', '-j', type=int, default=1)
     parser.add_argument('--epochs', default='1000')
@@ -276,7 +275,7 @@ def main():
     if not 0 <= args.dashboard_port <= 65535:
         parser.error('--dashboard-port must be between 0 and 65535')
     try:
-        artifact_scope(args.protocol, args.run_group)
+        artifact_scope(args.run_group)
     except ValueError as exc:
         parser.error(str(exc))
     return run(args, args.forwarded[1:] if args.forwarded[:1] == ['--'] else args.forwarded)

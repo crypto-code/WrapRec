@@ -132,13 +132,13 @@ With `wrapper_user=none`, the backbone and auxiliary losses have separate gradie
 
 #### Prediction and blend selection
 
-At evaluation, the scorer uses every position in the stored, capped train history without dropout or adding held-out interactions. Let $I_b$ be 1 if that history is nonempty and 0 otherwise. Let $S_{B,b}$ be the backbone catalog scores, $g_b$ the scorer vector, $c$ the blend weight, and $z$ the default [row standardization](README.md#notation). At nonzero $c$, the output is $z(S_{B,b})+c\,I_b z(g_b)$. At $c=0$, `full_sort_predict` returns $S_{B,b}$ directly. When user-table replacement is active, these scores already reflect the replaced user rows and can differ from a separately trained raw baseline.
+At evaluation, the scorer uses the stored history for that snapshot without dropout. The test snapshot includes the penultimate event. Let $I_b$ be 1 if the history is nonempty and 0 otherwise. Let $S_{B,b}$ be the backbone catalog scores, $g_b$ the scorer vector, $c$ the blend weight, and $z$ the default [row standardization](README.md#notation). At nonzero $c$, the output is $z(S_{B,b})+c\,I_b z(g_b)$. At $c=0$, `full_sort_predict` returns $S_{B,b}$ directly. When user-table replacement is active, these scores already reflect the replaced user rows and can differ from a separately trained raw baseline.
 
-[`_select_c`](../../src/wrappers/chase.py#L359-L384) runs after each epoch in `wrapper_c=auto` mode. It tests `[0, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8]` on a fixed sample of up to `wrapper_c_users` users with validation positives and masks their train items. It compares average Recall@20, the fraction of each user's validation positives in their top 20. The first grid value at the maximum is the candidate; switching from the previous coefficient requires strictly exceeding its recall multiplied by `1 + wrapper_c_hyst`. A nonzero coefficient must also reach at least `1 + wrapper_c_margin` times the recall at zero. `c_val` saves the selected weight in the checkpoint. A numeric `wrapper_c` uses that fixed weight and bypasses selection.
+[`_select_c`](../../src/wrappers/chase.py) runs after each epoch in `wrapper_c=auto` mode. It compares Recall@20 for the configured grid on a fixed sample of up to `wrapper_c_users` validation users, using the train-observed catalog with repeats eligible. Switching from the previous coefficient requires strictly exceeding its recall multiplied by `1 + wrapper_c_hyst`. A nonzero coefficient must also reach at least `1 + wrapper_c_margin` times the recall at zero. `c_val` saves the selected weight; a numeric `wrapper_c` bypasses selection.
 
 ## Implementation
 
-`__init__(config, dataloader, backbone)` takes at least one item modality from the [backbone or the prepared dataset](../WRAPPERS.md#read-or-change-backbone-inputs), `dataloader.inter_matrix()` for train membership and counts, and the `.inter` file for [padded train histories](../DATA_PIPELINE.md#histories-for-content-scorers). `hseq` stores `[U, L]` item IDs with `-1` padding, where $U$ is the user count and $L$ is `wrapper_hist_len`. Here $B$ is the batch size. User replacement uses `backbone.user_tables()` when available. Compatibility requires user/positive batches and rejects user-only batches; a negative row is optional. The post-epoch hook uses split `1` only for auto blend selection. Checkpoints store the PCA basis, means and scales, learned weights, and `c_val`; history and train-membership buffers are reconstructed from the dataset.
+`__init__(config, dataloader, backbone)` takes at least one item modality from the [backbone or prepared dataset](../WRAPPERS.md#read-or-change-backbone-inputs), `dataloader.inter_matrix()` for visible membership and counts, and the interaction view for [padded histories](../DATA_PIPELINE.md#histories-for-content-scorers). Batches need user and positive item rows; the negative row is optional. The post-epoch hook reads the penultimate validation targets for auto blend selection. Checkpoints store the PCA basis, means and scales, learned weights, and `c_val`. The current snapshot supplies histories and membership on reload.
 
 ### Code mapping
 
@@ -202,7 +202,7 @@ return math.log(self.k) + (m * torch.log(m + 1e-9)).sum()
 | --- | --- |
 | `calculate_loss` | Train user and positive rows, optionally a negative row -> backbone loss parts, weighted scorer CE, then enabled view, prototype balance, feature prediction, and subclass losses in that order. |
 | `forward` | Batch with users in row `0`, compatible with the backbone's score call -> `(backbone_scores, history_scores)`, both `[B, N]`. |
-| `full_sort_predict` | `[users, train_mask]` -> `[B, N]` scores with the current blend, or raw backbone scores at `c=0`. |
+| `full_sort_predict` | `[users, empty_mask]` -> `[B, N]` scores with the current blend, or raw backbone scores at `c=0`. |
 | `post_epoch_processing()` | No batch -> delegates the backbone hook, updates `c_val` when auto-selection is enabled, and can return a validation log message. |
 | `_extra_terms(interaction, g, ok, denom)` | Training batch, `[B, N]` scorer matrix, `[B]` floating eligibility mask, and scalar normalization count -> list of additional scalar terms. CHASE returns `[]`; MUSE implements distillation here. |
 
@@ -220,5 +220,5 @@ Pass these suffixes as `--cfg wrapper_<key>=VALUE`:
 | Optimizer group | `lr=0.002`, `wd=0.0001` | Learning rate and weight decay for wrapper parameters. |
 
 ```bash
-./run_improved.sh --protocol static --wrapper chase -m VBPR -d baby --cfg wrapper_user=none
+./run_improved.sh --wrapper chase -m VBPR -d baby --cfg wrapper_user=none
 ```

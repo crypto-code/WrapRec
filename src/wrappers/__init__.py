@@ -51,9 +51,6 @@ def supports_stack(spec, backbone, config):
     names = wrapper_names(spec)
     for w in names:
         cls = get_wrapper(w)
-        protocol = config.get('protocol', 'sequential')
-        if protocol not in cls.protocols:
-            return False, f'{w}: does not support the {protocol} batch protocol'
         if cls.standalone and len(names) > 1:
             return False, f'{w}: stand-alone wrapper, cannot be stacked'
         ok, why = cls.supports(backbone, config)

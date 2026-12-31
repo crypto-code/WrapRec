@@ -21,7 +21,6 @@ from common.abstract_recommender import AbstractRecommender, GeneralRecommender
 
 class GeneralRecommenderWrapper(GeneralRecommender):
     name = None  # set by @register_wrapper
-    protocols = ('static',)
     standalone = False  # True: cannot be combined with other wrappers (``--wrapper a+b``)
     side = 'output'  # where it acts, for the dashboard diagram: 'input' (features), 'output' (scores), 'both', 'none'
 
@@ -46,8 +45,8 @@ class GeneralRecommenderWrapper(GeneralRecommender):
     def modal_features(self):
         return self.backbone.modal_features
 
-    def set_modal_features(self, feats):
-        self.backbone.set_modal_features(feats)
+    def set_modal_features(self, feats, **kwargs):
+        self.backbone.set_modal_features(feats, **kwargs)
 
     def rebuild_feature_graphs(self, use_cache=False):
         self.backbone.rebuild_feature_graphs(use_cache)

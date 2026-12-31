@@ -24,7 +24,7 @@ class FeatureGraphState:
             if name not in model.feature_graph_attributes:
                 raise ValueError(f'Unexpected feature graph {name!r} in checkpoint')
             placed = (tuple(t.to(model.device) for t in value) if isinstance(value, tuple)
-                      else model.sparse_adj_to_device(value))
+                      else model.sparse_adj_to_device(value) if value.is_sparse else value.to(model.device))
             setattr(model, name, placed)
 
     def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):

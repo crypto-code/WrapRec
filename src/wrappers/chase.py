@@ -131,10 +131,12 @@ class ChaseWrapper(GeneralRecommenderWrapper):
 
         # ---- history and train-set membership ------------------------------------------
         self.hist_drop = float(hp('hist_drop', 0.3))
-        seq, n_train = train_histories(config, self.n_users, int(hp('hist_len', 24)))
+        self.interaction_view = dataloader.dataset
+        self.register_buffer('validation_catalog', torch.from_numpy(self.interaction_view.catalog), persistent=False)
+        seq, n_train = train_histories(self.interaction_view, self.n_users, int(hp('hist_len', 24)))
         coo = dataloader.inter_matrix(form='coo')
         if n_train != coo.nnz:
-            warnings.warn(f'{self.tag}: {n_train} train rows in .inter but {coo.nnz} in the dataloader')
+            warnings.warn(f'{self.tag}: {n_train} visible rows but {coo.nnz} in the interaction matrix')
         self.register_buffer('hseq', seq, persistent=False)                       # [U, L], -1 padded, time ordered
         self.train_set = TrainSet(coo, self.n_items)
         self._train_csr = coo.tocsr()
@@ -348,7 +350,7 @@ class ChaseWrapper(GeneralRecommenderWrapper):
     @torch.no_grad()
     def _validation(self):
         if self._val is None:
-            vcsr = valid_positives(self.config, self.n_users, self.n_items)
+            vcsr = valid_positives(self.interaction_view, self.n_users, self.n_items)
             users = np.flatnonzero(vcsr.getnnz(axis=1) > 0)
             if len(users) > self.c_users:
                 users = np.sort(np.random.RandomState(0).choice(users, self.c_users, replace=False))
@@ -371,9 +373,9 @@ class ChaseWrapper(GeneralRecommenderWrapper):
             s_b = self.backbone.full_sort_predict([u]).float()
             g, has = self._user_scores(u, h)
             zb, zg = rowz(s_b, floor=1e-6), rowz(g, floor=1e-6) * has.float()[:, None]
-            pairs = validation_pairs(self._train_csr, vcsr, un, dev)
+            pairs = validation_pairs(vcsr, un, dev)
             for i, cv in enumerate(C_GRID):
-                rec[i] += validation_recall(zb + cv * zg, pairs)
+                rec[i] += validation_recall(zb + cv * zg, pairs, self.validation_catalog)
         rec = (rec / max(len(users_np), 1)).tolist()
         prev = min(range(len(C_GRID)), key=lambda i: abs(C_GRID[i] - float(self.c_val)))
         best = int(np.argmax(rec))

@@ -12,6 +12,7 @@ import torch.nn.functional as F
 import importlib
 import importlib.util
 import datetime
+import os
 import random
 
 
@@ -48,14 +49,10 @@ def get_model(model_name):
     return model_class
 
 
-def build_model(config, train_data):
+def build_model(config, train_data, *, announce=True):
     r"""Instantiate `config['model']` on `train_data`. With `config['wrapper']` (``name`` or ``a+b``) the backbone
     is wrapped left to right (``B(A(backbone))``, see src/wrappers/). The result is on `config['device']`."""
-    cls = get_model(config["model"])
-    protocol = config.get('protocol', 'sequential')
-    if getattr(cls, 'batch_protocol', 'static') != protocol:
-        raise ValueError(f'{config["model"]} does not support the {protocol} batch protocol')
-    model = cls(config, train_data)
+    model = get_model(config['model'])(config, train_data)
     if config["wrapper"]:
         from wrappers import WrapperNotSupported, get_wrapper, supports_stack, wrapper_names
 
@@ -68,7 +65,7 @@ def build_model(config, train_data):
         if any(p.requires_grad for p in model.parameters()):
             config["req_training"] = True  # e.g. a wrapper that trains parameters around a non-gradient backbone
     model = model.to(config["device"])
-    live = getattr(config["monitor"], "live", None)
+    live = getattr(config['monitor'], 'live', None) if announce else None
     if live is not None:
         live.set_model(model)  # wrapper stack + backbone for the dashboard diagram
     return model
@@ -258,6 +255,20 @@ def generate_user_graph_dict_from_inter(
             else:
                 user_graph_dict[u_id] = [[], []]
     return user_graph_dict
+
+
+def load_user_graph(dataloader, n_users, cache_dir):
+    """Load neighbors only from a cache scoped to the exact interaction view."""
+    from utils.file_io import atomic_open, file_lock
+
+    path = os.path.join(cache_dir, 'user_neighbors.npy')
+    with file_lock(path + '.lock'):
+        if os.path.isfile(path):
+            return np.load(path, allow_pickle=True).item()
+        graph = generate_user_graph_dict_from_inter(dataloader.inter_matrix(form='coo'), n_users)
+        with atomic_open(path, 'wb') as stream:
+            np.save(stream, graph, allow_pickle=True)
+        return graph
 
 
 def build_knn_sparse_laplacian(context, topk, chunk_size=2048):

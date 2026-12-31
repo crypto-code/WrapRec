@@ -55,14 +55,14 @@ class Config(object):
         # load dataset config file yaml
         config_dict = dict(config_dict or {})
         if model is None:
-            default_model = 'MMSeq' if config_dict.get('protocol', 'sequential') == 'sequential' else 'FREEDOM'
-            model = config_dict.get('model') or default_model
+            model = config_dict.get('model') or 'FREEDOM'
         config_dict["model"] = model
         config_dict["dataset"] = dataset
         # model type
         self.final_config_dict = self._load_dataset_model_config(config_dict, mg)
         # config in cmd and main.py are latest
         self._merge(self.final_config_dict, config_dict)
+        self.final_config_dict['data_path'] = os.path.join(self.final_config_dict['data_path'], '')
         self._set_default_parameters()
         self._init_device()
 

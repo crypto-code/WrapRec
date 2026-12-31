@@ -96,6 +96,6 @@ class ReplicatedScattering(FeatureTransformWrapper):
             self.fixed(f'evidence_{m}', features, persistent=True)
             self.maps[m] = ZeroInitResidual(features.shape[1], d, rank=rank).to(self.device)
 
-    def correction(self, key, ids):
-        rows = getattr(self, f'evidence_{key}').index_select(0, ids)
+    def correction(self, key):
+        rows = getattr(self, f'evidence_{key}')
         return self.maps[key](rows) @ getattr(self, f'lift_{key}')

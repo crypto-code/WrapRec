@@ -7,7 +7,7 @@
 ```mermaid
 flowchart TD
     accTitle: Robust collaborative preference tomography
-    accDescr: Each reference consumer's prefix supplies a content direction and separate calibration events. Robust fitting produces a fixed displacement to be scaled before MMSeq.
+    accDescr: Each reference consumer's prefix supplies a content direction and separate calibration events. Robust fitting produces a fixed displacement for the backbone's item features.
     earlier(["Before first retained occurrence"]) --> direction("1 · Earlier prefix estimates direction")
     earlier --> calibration("2 · Later prefix calibrates projections")
     features(["Original item features"]) --> direction
@@ -17,9 +17,9 @@ flowchart TD
     features --> fit
     fit --> residual("4 · Scale and add to original rows")
     features --> residual
-    residual --> base("MMSeq")
-    base --> loss(["Next-item ranking loss"])
-    base --> scores(["Catalog scores"])
+    residual --> base("Multimodal backbone")
+    base --> loss(["Backbone training loss"])
+    base --> scores(["Next-item catalog scores"])
 
     classDef input fill:#F1F5F9,stroke:#8494AA,color:#172338;
     classDef backbone fill:#E8F1FF,stroke:#5077B3,color:#172338;
@@ -46,15 +46,15 @@ $$
 
 where $\rho_c$ is Huber loss. The proximal-gradient solver starts at zero. Every gradient is a combination of the consumer directions, and the proximal step only rescales it, so the displacement stays in their span. If no eligible consumers exist, the displacement is zero.
 
-The input to MMSeq is $x'_i=x_i+\theta_m d_i$. The single signed gain per modality starts at zero and trains by the ranking loss. A negative gain reverses the estimated correction; better ranking alone does not establish feature recovery.
+The corrected backbone input is $x'_i=x_i+\theta_m d_i$. The single signed gain per modality starts at zero and learns through the training objective. A negative gain reverses the estimated correction; better ranking alone does not establish feature recovery.
 
 ## Code mapping
 
 | Stage | Source and behavior |
 | --- | --- |
-| 1–2 · Direction and calibration | [`reconstruct`](../../src/wrappers/preference_tomography.py) uses disjoint prefix positions, all before the target, and estimates each projection's center and scale. |
+| 1-2 · Direction and calibration | [`reconstruct`](../../src/wrappers/preference_tomography.py) uses disjoint prefix positions, all before the target, and estimates each projection's center and scale. |
 | 3 · Fit | The same function runs a fixed number of proximal-gradient steps on each supported item. It is a finite-iteration estimate, cached once per modality. |
-| 4 · Apply | `PreferenceTomography.fit_evidence` installs the calculated displacement. The [shared wrapper](README.md#shared-sequential-wrapper-contract) scales requested rows and forwards them to MMSeq. |
+| 4 · Apply | `PreferenceTomography.fit_evidence` stores the displacement. The [shared input wrapper](README.md#shared-input-wrapper-contract) scales it and installs the corrected tables. |
 
 ## Configuration
 
@@ -69,5 +69,5 @@ The input to MMSeq is $x'_i=x_i+\theta_m d_i$. The single signed gain per modali
 Compare against robust neighbor averaging or squared-loss projection fitting under known modality corruption to distinguish the contribution of consumer directions from the estimator itself.
 
 ```bash
-./run_improved.sh --wrapper preference_tomography -d baby --run-group tomography-study --cfg wrapper_steps=16
+./run_improved.sh --wrapper preference_tomography -m FREEDOM -d baby --run-group tomography-study --cfg wrapper_steps=16
 ```

@@ -1,5 +1,5 @@
 # coding: utf-8
-"""Jointly trained input residuals computed from a fixed, earlier reference period."""
+"""Jointly trained input residuals derived from leave-one-out training prefixes."""
 from logging import getLogger
 
 import numpy as np
@@ -7,6 +7,7 @@ import torch
 
 from . import WrapperNotSupported
 from .base import GeneralRecommenderWrapper
+from .modules.graph_state import FeatureGraphState
 
 
 def triples(row):
@@ -15,23 +16,25 @@ def triples(row):
             yield a, b, i
 
 
-class FeatureTransformWrapper(GeneralRecommenderWrapper):
-    """Correct catalog rows when the sequential backbone requests them."""
+class FeatureTransformWrapper(FeatureGraphState, GeneralRecommenderWrapper):
+    """Install additive corrections before the backbone's native loss and scoring calls."""
 
     side = 'input'
-    protocols = ('sequential',)
     standalone = True
 
     def __init__(self, config, dataloader, backbone):
         super().__init__(config, dataloader, backbone)
         features = backbone.modal_features
         self.keys = [k for k, v in features.items() if v is not None]
-        if 'wrapper_reference_file' in config:
-            raise ValueError('wrapper_reference_file was replaced by the first phase of --protocol sequential')
-        if not hasattr(dataloader, 'reference_sequences'):
-            raise WrapperNotSupported('Requires causal sequential batches with a historical reference phase')
+        self.refresh = int(self.hp('graph_refresh', 0))
+        if self.refresh < 0:
+            raise ValueError('wrapper_graph_refresh must be nonnegative')
+        self._epoch = 0
         for k in self.keys:
-            self.register_buffer(f'raw_{k}', features[k].detach(), persistent=False)
+            raw = features[k].detach()
+            if backbone.modal_parameter(k) is not None:
+                raw = raw.clone()  # evidence and graph refresh use the original features, not updated weights
+            self.register_buffer(f'raw_{k}', raw, persistent=False)
         histories = dataloader.reference_sequences(int(self.hp('history', 24)))
         if not histories:
             raise WrapperNotSupported('No reference histories with at least three ordered events')
@@ -51,15 +54,19 @@ class FeatureTransformWrapper(GeneralRecommenderWrapper):
                          self.name, len(histories), len(self.reference_items), coverage, self.n_items)
         if not any(coverage.values()):
             raise WrapperNotSupported('No nonzero corrections in the reference sequences')
-        self.backbone.clear_eval_embedding()
+        self.backbone.set_modal_features({k: self._raw(k) for k in self.keys}, preserve_weights=True)
+        if callable(getattr(self.backbone, 'calculate_feature_loss', None)):
+            self.backbone.learn_feature_weights = True
+        self.register_load_state_dict_post_hook(self._after_load)
 
     # ------------------------------------------------------------------ feature plumbing
     @classmethod
     def supports(cls, backbone, config):
-        if not getattr(backbone, 'supports_feature_lookup', False):
-            return False, 'needs a prefix-aware backbone with on-demand item features (MMSeq)'
         if not any(v is not None for v in backbone.modal_features.values()):
             return False, 'needs at least one item modality'
+        if not any(p.requires_grad for p in backbone.parameters()) and not callable(
+                getattr(backbone, 'calculate_feature_loss', None)):
+            return False, 'backbone has no trainable feature objective'
         return True, ''
 
     def _raw(self, k):
@@ -80,17 +87,43 @@ class FeatureTransformWrapper(GeneralRecommenderWrapper):
             self.fixed(f'delta_{key}', delta)
             self.gains[key] = torch.nn.Parameter(self._raw(key).new_zeros(()))
 
-    def correction(self, key, ids):
-        return self.gains[key] * getattr(self, f'delta_{key}').index_select(0, ids)
+    def correction(self, key):
+        return self.gains[key] * getattr(self, f'delta_{key}')
 
-    def forward(self, ids=None):
-        """Correct only requested rows, or the full catalog when called without IDs."""
-        if ids is None:
-            ids = torch.arange(self.n_items, device=self._raw(self.keys[0]).device)
-        return {k: self._raw(k).index_select(0, ids) + self.correction(k, ids) for k in self.keys}
+    def forward(self, *, initial=False):
+        out = {}
+        for key in self.keys:
+            base = None if initial else self.backbone.modal_parameter(key)
+            out[key] = (self._raw(key) if base is None else base) + self.correction(key)
+        return out
+
+    def _push(self):
+        self.backbone.set_modal_features(self.eval_embedding(self.forward))
+
+    @torch.no_grad()
+    def _refresh_graphs(self):
+        self.clear_eval_embedding()
+        self.backbone.set_modal_features(self.forward(initial=True))
+        self.backbone.rebuild_feature_graphs()
+        self.backbone.set_modal_features(self.forward())
+
+    def pre_epoch_processing(self):
+        if self.refresh and self._epoch and self._epoch % self.refresh == 0:
+            self._refresh_graphs()
+        self._epoch += 1
+        self.backbone.pre_epoch_processing()
 
     def calculate_loss(self, interaction):
-        return self.backbone.calculate_loss(interaction, feature_lookup=self.forward)
+        self._push()
+        if callable(getattr(self.backbone, 'calculate_feature_loss', None)):
+            return self.backbone.calculate_feature_loss(interaction)
+        return self.backbone_loss(interaction)
 
     def full_sort_predict(self, interaction):
-        return self.backbone.full_sort_predict(interaction, feature_lookup=self.forward)
+        self._push()
+        return self.backbone_scores(interaction)
+
+    def _after_load(self, module, incompatible_keys):
+        self.clear_eval_embedding()
+        if self.refresh and not self._loaded_feature_graph:
+            self._refresh_graphs()

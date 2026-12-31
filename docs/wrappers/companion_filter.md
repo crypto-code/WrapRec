@@ -16,9 +16,9 @@ flowchart TD
     features(["Original item features"]) --> powers
     powers --> residual("4 · Learn weights and add to original rows")
     features --> residual
-    residual --> backbone("MMSeq")
-    backbone --> loss(["Next-item ranking loss"])
-    backbone --> scores(["Catalog scores"])
+    residual --> base("Multimodal backbone")
+    base --> loss(["Backbone training loss"])
+    base --> scores(["Next-item catalog scores"])
 
     classDef input fill:#F1F5F9,stroke:#8494AA,color:#172338;
     classDef backbone fill:#E8F1FF,stroke:#5077B3,color:#172338;
@@ -27,7 +27,7 @@ flowchart TD
     classDef prediction fill:#E4F5EA,stroke:#488066,color:#163124;
     class history,features input;
     class windows,observed,expected,powers,residual module;
-    class backbone backbone;
+    class base backbone;
     class loss training;
     class scores prediction;
     linkStyle default stroke:#8190A7,stroke-width:1.5px;
@@ -54,14 +54,14 @@ All $L$ coefficients for modality $m$ start at zero. Successors with fewer than 
 
 | Stage | Source and behavior |
 | --- | --- |
-| 1–2 · Pairing | [`CompanionFilter.fit_evidence`](../../src/wrappers/companion_filter.py) collects the user–successor pairs and normalizes the reference content. |
+| 1-2 · Pairing | [`CompanionFilter.fit_evidence`](../../src/wrappers/companion_filter.py) collects the user-successor pairs and normalizes the reference content. |
 | 3 · Operator powers | `excess_action` uses dot products and weighted sums rather than materializing a feature-by-feature matrix for each item. With $S$ retained pairs and feature width $D$, preprocessing is $O(LSD)$ plus allocation, with $O(LND)$ cached values. |
-| 4 · Apply | `correction` gathers responses for the requested items and weights them. The [shared wrapper](README.md#shared-sequential-wrapper-contract) adds them to the original rows and delegates to MMSeq. |
+| 4 · Apply | `correction` weights the cached responses. The [shared input wrapper](README.md#shared-input-wrapper-contract) adds them before the backbone's native training and scoring calls. |
 
 ## Configuration
 
 `wrapper_order=2` sets the maximum operator power (minimum 1). `wrapper_history=24` caps the reference sequence length. To isolate same-user pairing from general higher-order itemset effects, compare with re-paired predecessor endpoints, the observed operator alone and an order-one filter. [HOSLIM](https://doi.org/10.1007/978-3-319-06605-9_4) is related work on using higher-order itemsets.
 
 ```bash
-./run_improved.sh --wrapper companion_filter -d baby --run-group companion-study --cfg wrapper_order=2
+./run_improved.sh --wrapper companion_filter -m FREEDOM -d baby --run-group companion-study --cfg wrapper_order=2
 ```

@@ -2,6 +2,7 @@
 # @email  : enoche.chow@gmail.com
 
 import os
+from hashlib import sha256
 import numpy as np
 import torch
 import torch.nn as nn
@@ -78,8 +79,9 @@ class LiveEmbedding(nn.Module):
     features without any change to the model code. The weight is intentionally not a Parameter: whoever supplies it
     (a wrapper) owns the gradient path and the optimiser entry."""
 
-    def __init__(self, weight):
+    def __init__(self, weight, base_weight=None):
         super().__init__()
+        self.register_parameter('base_weight', base_weight)
         self.weight = weight
 
     def forward(self, idx):
@@ -103,6 +105,7 @@ class GeneralRecommender(AbstractRecommender):
         self.NEG_ITEM_ID = config['NEG_PREFIX'] + self.ITEM_ID
         self.n_users = dataloader.dataset.get_user_num()
         self.n_items = dataloader.dataset.get_item_num()
+        self._graph_signature = dataloader.dataset.graph_signature
 
         # load parameters info
         self.batch_size = config['train_batch_size']
@@ -111,7 +114,7 @@ class GeneralRecommender(AbstractRecommender):
         # load encoded features here
         self.v_feat, self.t_feat = None, None
         if not config['end2end'] and config['is_multimodal_model']:
-            dataset_path = os.path.abspath(config['data_path'] + config['dataset'])
+            dataset_path = os.path.abspath(os.path.join(config['data_path'], config['dataset']))
             # if file exist?
             v_feat_file_path = os.path.join(dataset_path, config['vision_feature_file'])
             t_feat_file_path = os.path.join(dataset_path, config['text_feature_file'])
@@ -123,26 +126,31 @@ class GeneralRecommender(AbstractRecommender):
                     self.device)
 
             assert self.v_feat is not None or self.t_feat is not None, 'Features all NONE'
+            for attr in ('v_feat', 't_feat'):
+                table = getattr(self, attr)
+                if table is not None:
+                    if table.ndim != 2 or table.shape[0] < self.n_items or not table.shape[1]:
+                        raise ValueError(f'{attr} needs a feature row for each original item ID')
+                    setattr(self, attr, table[:self.n_items])
 
         # Tag kNN-graph caches by the feature files actually loaded. Without this,
         # custom features silently reuse raw-feature adjacency caches. The tag also covers the
         # size/mtime of the files, so a re-exported feature file never reuses a stale graph.
         self.feature_cache_tag = ''
         if not config.get('end2end', False) and config.get('is_multimodal_model', False):
-            feat_files = '|'.join([
-                str(config.get('text_feature_file', '')),
-                str(config.get('vision_feature_file', '')),
-            ]).lower()
-            if ('text_feat.npy' not in feat_files) or ('image_feat.npy' not in feat_files):
-                import hashlib
-                stamp = '|'.join(f'{os.path.basename(p)}:{os.stat(p).st_size}:{int(os.stat(p).st_mtime)}'
-                                 for p in (t_feat_file_path, v_feat_file_path) if os.path.isfile(p))
-                self.feature_cache_tag = hashlib.md5((feat_files + '|' + stamp).encode('utf-8')).hexdigest()[:8]
+            stamp = '|'.join(f'{p}:{os.stat(p).st_size}:{os.stat(p).st_mtime_ns}'
+                             for p in (t_feat_file_path, v_feat_file_path) if os.path.isfile(p))
+            self.feature_cache_tag = sha256(f'{self.n_items}|{stamp}'.encode()).hexdigest()[:16]
 
-    @staticmethod
-    def cache_dir(dataset_path):
-        """data/<dataset>/cache/: generated caches (kNN graphs of the models) stay out of the raw dataset folder."""
-        path = os.path.join(dataset_path, 'cache')
+    def cache_dir(self, dataset_path):
+        """Feature-only graphs can be shared across leave-one-out contexts, not with old runs."""
+        path = os.path.join(dataset_path, 'cache', 'next_item', 'features', type(self).__name__.lower())
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def interaction_cache_dir(self, dataset_path):
+        """Interaction-derived graphs must use the exact history visible to this snapshot."""
+        path = os.path.join(dataset_path, 'cache', 'next_item', 'history', self._graph_signature)
         os.makedirs(path, exist_ok=True)
         return path
 
@@ -197,7 +205,13 @@ class GeneralRecommender(AbstractRecommender):
             out[key] = table.weight.detach() if table is not None and hasattr(table, 'weight') else getattr(self, attr)
         return out
 
-    def set_modal_features(self, feats):
+    def modal_parameter(self, key):
+        """Return the original modality parameter when a backbone exposes a trainable table."""
+        table = getattr(self, {'v': 'image_embedding', 't': 'text_embedding'}[key], None)
+        weight = table.base_weight if isinstance(table, LiveEmbedding) else getattr(table, 'weight', None)
+        return weight if isinstance(weight, nn.Parameter) and weight.requires_grad else None
+
+    def set_modal_features(self, feats, *, preserve_weights=False):
         """Make the backbone read ``feats`` ({'v': Tensor|None, 't': Tensor|None}) instead of its stored features.
 
         Tensors may carry gradients; they are consumed as-is in the next forward pass."""
@@ -214,7 +228,7 @@ class GeneralRecommender(AbstractRecommender):
             if isinstance(current, LiveEmbedding):
                 current.weight = new
             elif isinstance(current, nn.Embedding):
-                setattr(self, emb, LiveEmbedding(new))
+                setattr(self, emb, LiveEmbedding(new, self.modal_parameter(key) if preserve_weights else None))
         if changed:
             self.clear_eval_embedding()
             self._apply_modal_features()

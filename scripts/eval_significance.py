@@ -3,18 +3,17 @@
 """
 WrapRec: paired significance of a wrapper against the baseline.
 
-For every (model, dataset) cell with both checkpoints `saved/baseline/<M>-<ds>-raw-best.pth` and
-`saved/<wrapper>/<M>-<ds>-<wrapper>-best.pth`, each is reloaded with its saved model settings and scored against
-the checkout's data/ directory (or --data-dir). Per-user Recall/NDCG@{10,20,50} are cached in saved/per_user/.
+For each leave-one-out cell, reload raw and wrapped checkpoints from `saved/next_item/<group>/`
+and score the matching history snapshots. Per-user Recall/NDCG@{10,20,50} are cached under that group.
 Per cell and for Recall@20 and NDCG@20: paired Wilcoxon signed-rank (two-sided), paired t (CLT z), paired
 bootstrap 95% CI of the mean / relative difference and exact McNemar on Hit@20; Holm correction across all
 cells (per metric). Results are cached in reports/<wrapper>_significance.json and rendered with the HTML
 tables of baseline.md to reports/<wrapper>_significance.md.
 
 Usage:
-  python scripts/eval_significance.py --wrapper companion_filter --run-group paper-v1 -d baby
-  python scripts/eval_significance.py --protocol static --wrapper adapter -m MGCN VBPR -d baby --force
-  python scripts/eval_significance.py --protocol static --wrapper muse --vs chase
+  python scripts/eval_significance.py --wrapper companion_filter --run-group paper-v1 -m FREEDOM -d baby
+  python scripts/eval_significance.py --wrapper adapter -m MGCN VBPR -d baby --force
+  python scripts/eval_significance.py --wrapper muse --vs chase
 
 The launchers call this script for live comparisons, after training drains when running in parallel.
 """
@@ -23,6 +22,7 @@ import os
 import sys
 import json
 import argparse
+import gc
 from html import escape
 import time
 import numpy as np
@@ -109,11 +109,12 @@ def _check_best_checkpoint(tag, best_epoch, test_metrics, record, *, epoch=None)
                                  f'{", ".join(differences)}.')
 
 
-def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, data_dir=None, expected_result=None):
-    """Rebuild from saved model settings and the current evaluation data directory."""
+def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, split='test', data_dir=None,
+                          expected_result=None):
+    """Load selected weights on either the validation or the test history snapshot."""
     from utils.configurator import Config
     from utils.utils import build_model, init_seed
-    from utils.data_pipeline import make_loaders
+    from utils.data_pipeline import context_train_loader, make_loaders
 
     path = ckpt_path(ckpt_dir, model_name, dataset_name, tag)
     if not os.path.exists(path):
@@ -122,7 +123,10 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, da
     _check_best_checkpoint(tag, ckpt.get('best_epoch'), ckpt.get('best_test_upon_valid', {}),
                            expected_result, epoch=ckpt.get('epoch'))
     cfg = dict(ckpt.get("config", {}))
-    cfg.setdefault('protocol', 'static')  # checkpoints created before sequential support
+    if not cfg.get('next_item_signature') or not ckpt.get('best_test_upon_valid'):
+        raise EvaluationMismatch('checkpoint_mismatch', 'Expected a completed leave-one-out checkpoint')
+    if split not in ('valid', 'test'):
+        raise ValueError('split must be valid or test')
     for k in ("device", "monitor", "model", "dataset"):
         cfg.pop(k, None)
     cfg["device"] = str(resolve_device(device))
@@ -137,17 +141,19 @@ def load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, *, da
 
     train_data, valid_data, test_data = make_loaders(config)
     dataset = train_data.dataset
-    train_data.pretrain_setup()
-
-    model = build_model(config, train_data)
+    if split == 'valid':
+        train_data.pretrain_setup()
+        model_data = train_data
+    else:
+        model_data = context_train_loader(config, test_data)
+    model = build_model(config, model_data, announce=False)
     L = Loaded()
     L.aliases_ignored = load_state_strict(model, ckpt["state_dict"])
     model.eval()
     L.model, L.config, L.ckpt, L.path = model, config, ckpt, path
     L.dataset = L.train_ds = dataset
     L.train_data, L.valid_data, L.test_data = train_data, valid_data, test_data
-    L.item_train_degree = (dataset.train_degree if config.get('protocol') == 'sequential' else
-                           np.bincount(dataset.df[dataset.iid_field].values, minlength=dataset.item_num).astype(np.int64))
+    L.item_train_degree = np.bincount(dataset.df[dataset.iid_field].values, minlength=dataset.item_num).astype(np.int64)
     L.reported = {
         "valid": ckpt.get("best_valid_result", {}),
         "test": ckpt.get("best_test_upon_valid", {}),
@@ -208,24 +214,34 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, 
         except (ValueError, KeyError, OSError):
             pass
 
-    L = load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, data_dir=data_dir,
-                              expected_result=expected_result)
-    model = L.model
-    payload = {"item_train_degree": L.item_train_degree}
+    payload = {}
     check = {}
     with torch.no_grad():
-        for split, data in (("valid", L.valid_data), ("test", L.test_data)):
+        for split in ('valid', 'test'):
+            loaded = load_checkpoint_model(model_name, dataset_name, tag, ckpt_dir, device, split=split,
+                                           data_dir=data_dir, expected_result=expected_result)
+            data = loaded.valid_data if split == 'valid' else loaded.test_data
+            payload['item_train_degree'] = loaded.item_train_degree
             mats = []
             for batch in data:
-                mats.append(ranked_items(model, data, batch, max(TOPKS)).cpu())
+                mats.append(ranked_items(loaded.model, data, batch, max(TOPKS)).cpu())
             topk = torch.cat(mats).numpy()
             m = per_user_metrics(
                 topk, data.get_eval_items(), np.asarray(data.get_eval_len_list())
             )
             payload.update(split_payload(split, m, topk, data))
             for key in ("recall@20", "ndcg@20"):
-                rep = L.reported[split].get(key)
+                rep = loaded.reported[split].get(key)
                 check[f"{split}/{key}"] = (float(m[key].mean()), rep)
+            differences = metric_differences(loaded.reported[split], {key: check[f'{split}/{key}'][0] for key in METRICS})
+            if differences:
+                print(f"  [WARN] {tag} {split} rescore differs from the checkpoint: {', '.join(differences)}")
+            path = loaded.path
+            signature = loaded.config['next_item_signature']
+            best_epoch, epoch = loaded.ckpt.get('best_epoch'), loaded.ckpt.get('epoch')
+            del loaded, data, batch
+            gc.collect()
+            free_device_memory(device)
     payload["meta"] = np.array(
         json.dumps(
             {
@@ -233,12 +249,12 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, 
                 "dataset": dataset_name,
                 "tag": tag,
                 "source": "eval_significance",
-                "ckpt": L.path,
+                "ckpt": path,
                 "stamp": stamp,
                 "data_dir": data_dir,
-                "sequence_signature": L.config['sequence_signature'],
-                "best_epoch": L.ckpt.get("best_epoch"),
-                "epoch": L.ckpt.get("epoch"),
+                "next_item_signature": signature,
+                "best_epoch": best_epoch,
+                "epoch": epoch,
                 "check": check,
             }
         )
@@ -246,13 +262,6 @@ def dump_per_user(model_name, dataset_name, tag, ckpt_dir, device, force=False, 
     with atomic_open(out_path, 'wb') as stream:
         np.savez_compressed(stream, **payload)
 
-    stem = os.path.basename(out_path)[:-4]
-    for split in ("valid", "test"):
-        differences = metric_differences(L.reported[split], {m: check[f"{split}/{m}"][0] for m in METRICS})
-        if differences:
-            print(f"  [WARN] {stem} {split} rescore differs from the checkpoint: {', '.join(differences)}")
-    del model, L, batch, data
-    free_device_memory(device)
     return out_path
 
 
@@ -402,8 +411,9 @@ def test_cell(model, ds, wrapper, ckpt_dir, device, split="test", base="raw", n_
 
     ub, mb, wrapped = score_arm(wrapper)
     ua, ma, baseline = score_arm(base)
-    if wrapped['meta'].get('sequence_signature') != baseline['meta'].get('sequence_signature'):
-        raise EvaluationMismatch('rescore_mismatch', 'The two arms use different sequential splits or prefixes.')
+    if not wrapped['meta'].get('next_item_signature') or (
+            wrapped['meta']['next_item_signature'] != baseline['meta'].get('next_item_signature')):
+        raise EvaluationMismatch('rescore_mismatch', 'The two arms use different leave-one-out events.')
     if not np.array_equal(ua, ub) or any(not np.array_equal(baseline[f'{split}/{field}'], wrapped[f'{split}/{field}'])
                                          for field in ('pos_offsets', 'pos_flat')):
         raise EvaluationMismatch('rescore_mismatch', 'The two arms evaluate different users or held-out items.')
@@ -565,7 +575,6 @@ def main(argv=None):
     ap.add_argument("-m", "--models", nargs="+", default=["all"])
     ap.add_argument("-d", "--datasets", nargs="+", default=["all"])
     ap.add_argument("--checkpoint_dir", default=os.path.join(CUR_DIR, "saved"))
-    ap.add_argument('--protocol', choices=('static', 'sequential'), default='sequential')
     ap.add_argument('--run-group', default='default')
     ap.add_argument("--data-dir", help="Directory containing dataset folders (default: data/ in this checkout)")
     ap.add_argument("--device", default="auto", help="auto (CUDA > MPS > CPU), cuda[:N], mps, or cpu")
@@ -577,7 +586,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         device = resolve_device(args.device)
-        scope = artifact_scope(args.protocol, args.run_group)
+        scope = artifact_scope(args.run_group)
     except ValueError as exc:
         ap.error(str(exc))
     args.checkpoint_dir = os.path.join(args.checkpoint_dir, scope)

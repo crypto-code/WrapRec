@@ -2,12 +2,9 @@
 """
 WrapRec: a plain benchmark of multimodal recommenders, raw vs wrapped.
 
-    # Sequential benchmark (MMSeq by default)
-    python main.py -d sports baby
-    python main.py --wrapper companion_filter -d baby
-
-    # Original static benchmark
-    python main.py --protocol static --wrapper adapter -m MGCN -d baby
+    # Match the raw and wrapped backbones on the same leave-one-out targets.
+    python main.py -m FREEDOM -d baby --run-group comparison
+    python main.py --wrapper companion_filter -m FREEDOM -d baby --run-group comparison
 """
 
 import os
@@ -47,14 +44,13 @@ def parse_list_arg(arg_val):
 MULTIMODAL_MODELS = ('ItemKNNCBF VBPR GRCN MGCN MSCA MVGAE SLMRec SMORE MMGCN FREEDOM PGL DualGNN BM3 LGMRec '
                      'DRAGON MMGCF LATTICE').split()
 ALL_MODELS = ['BPR', 'LightGCN', 'LayerGCN', 'SELFCFED_LGN'] + MULTIMODAL_MODELS
-SEQUENTIAL_MODELS = ['MMSeq']
 
 
-def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device, *, data_dir, protocol, run_group):
+def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device, *, data_dir, run_group):
     """Score a cell now, or ask the parallel launcher to score it after training."""
     import subprocess
     ckpt_dir = os.path.join(CUR_DIR, ckpt_dir)
-    scoped = os.path.join(ckpt_dir, artifact_scope(protocol, run_group))
+    scoped = os.path.join(ckpt_dir, artifact_scope(run_group))
     data_dir = os.path.abspath(data_dir)
     if find_ckpt(scoped, model, dataset, 'raw') is None or find_ckpt(scoped, model, dataset, wrapper) is None:
         return
@@ -63,7 +59,7 @@ def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device, *, dat
         try:
             with atomic_open(request) as stream:
                 json.dump(dict(wrapper=wrapper, model=model, dataset=dataset, checkpoint_dir=ckpt_dir,
-                               device=str(device), data_dir=data_dir, protocol=protocol, run_group=run_group), stream)
+                               device=str(device), data_dir=data_dir, run_group=run_group), stream)
         except OSError as exc:
             print(f'Could not queue significance for {model}/{dataset}: {exc}', file=sys.stderr)
         return
@@ -76,31 +72,28 @@ def run_significance(wrapper, model, dataset, ckpt_dir, live_dir, device, *, dat
             subprocess.run([sys.executable, os.path.join(CUR_DIR, 'scripts', 'eval_significance.py'), '--wrapper', wrapper,
                             '-m', model, '-d', dataset, '--checkpoint_dir', ckpt_dir,
                              '--device', str(device), '--data-dir', data_dir,
-                             '--protocol', protocol, '--run-group', run_group],
+                              '--run-group', run_group],
                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, check=False)
         except OSError as e:
             log.write(f'significance test of {model}/{dataset} could not start: {e}\n')
 
 
 def main():
-    parser = argparse.ArgumentParser(description="WrapRec: multimodal recommender benchmark, raw backbones vs backbones inside a wrapper")
+    parser = argparse.ArgumentParser(description='WrapRec: next-item prediction with chronological leave-one-out')
     parser.add_argument('--models', '-m', nargs='+', default=None,
-                        help='One or more model names, or "all" for the active suite. Defaults: MMSeq for sequential, '
-                             'FREEDOM for static.')
+                        help='Model names, or all / multimodal / cf. Default: FREEDOM.')
     parser.add_argument('--datasets', '-d', nargs='+', default=None,
                         help='One or more dataset names, or "all" (baby sports clothing elec). Default: sports.')
     parser.add_argument('--wrapper', '-w', type=str, default=None,
                         help='Wrap every backbone with this wrapper from src/wrappers/ (e.g. trivial, adapter, fusion, '
                              'distill, roar; "a+b" stacks, inner first). Trained from scratch; results go to '
                              'reports/<wrapper>_results.md. Wrapper hyper-parameters: --cfg wrapper_<key>=VALUE.')
-    parser.add_argument('--protocol', choices=('static', 'sequential'), default='sequential',
-                        help='Build global next-item splits (default) or use the original fixed split labels')
-    parser.add_argument('--run-group', default='default', help='Name of the sequential artifact group')
+    parser.add_argument('--run-group', default='default', help='Name of the next-item artifact group')
     parser.add_argument('--live', action='store_true', default=False,
                         help='Write live run state for the web dashboard (scripts/dashboard.py); run_*.sh set this up')
     parser.add_argument('--epochs', '-e', type=int, default=1000, help='Max epochs for recommender training')
     parser.add_argument('--stopping_step', '-s', type=int, default=15, help='Early stopping patience')
-    parser.add_argument('--batch_size', '-b', type=int, help='Training batch size (2048 static, 256 sequential)')
+    parser.add_argument('--batch_size', '-b', type=int, default=2048, help='Native training batch size')
     parser.add_argument('--lr', type=float, default=0.001, help='Learning rate')
     parser.add_argument('--text_feature_file', '-t', type=str, default=None, help='Custom text feature filename')
     parser.add_argument('--vision_feature_file', '-v', type=str, default=None, help='Custom vision feature filename')
@@ -127,7 +120,7 @@ def main():
 
     args = parser.parse_args()
     try:
-        scope = artifact_scope(args.protocol, args.run_group)
+        scope = artifact_scope(args.run_group)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -138,31 +131,21 @@ def main():
 
     wrapper = (args.wrapper or '').strip().lower() or None
     if wrapper:
-        from wrappers import available_wrappers, get_wrapper, wrapper_names
+        from wrappers import available_wrappers, wrapper_names
         names = wrapper_names(wrapper)
         known = available_wrappers()
         unknown = [w for w in names if w not in known]
         if unknown:
             parser.error(f"unknown wrapper(s) {unknown}; available: {', '.join(known)}")
-        for name in names:
-            modes = get_wrapper(name).protocols
-            if args.protocol not in modes:
-                parser.error(f'{name} requires --protocol {" or ".join(modes)}')
-
-    sequential = args.protocol == 'sequential'
-    models_list = parse_list_arg(args.models) or (SEQUENTIAL_MODELS if sequential else ['FREEDOM'])
+    models_list = parse_list_arg(args.models) or ['FREEDOM']
     datasets_list = parse_list_arg(args.datasets) or ['sports']
     if any(d.lower() == 'all' for d in datasets_list):
         datasets_list = list(ALL_DATASETS)
-    if [m.lower() for m in models_list] == ['all']:
-        models_list = SEQUENTIAL_MODELS if sequential else list(MULTIMODAL_MODELS if wrapper else ALL_MODELS)
-    canon = {m.lower(): m for m in ALL_MODELS + SEQUENTIAL_MODELS}
+    suites = {'all': ALL_MODELS, 'multimodal': MULTIMODAL_MODELS, 'cf': ALL_MODELS[:4]}
+    if len(models_list) == 1:
+        models_list = suites.get(models_list[0].lower(), models_list)
+    canon = {m.lower(): m for m in ALL_MODELS}
     models_list = [canon.get(m.lower(), m) for m in models_list]
-    if sequential and any(m not in SEQUENTIAL_MODELS for m in models_list):
-        parser.error(f'The sequential protocol uses {", ".join(SEQUENTIAL_MODELS)}; '
-                     'pass --protocol static for the original benchmark models')
-    if not sequential and any(m in SEQUENTIAL_MODELS for m in models_list):
-        parser.error('MMSeq requires --protocol sequential')
 
     # Build queue pairs: (dataset, model)
     queue = list(itertools.product(datasets_list, models_list))
@@ -175,11 +158,10 @@ def main():
 
     # Base configuration dictionary
     base_config = {
-        'protocol': args.protocol,
         'run_group': args.run_group,
         'epochs': args.epochs,
         'stopping_step': args.stopping_step,
-        'train_batch_size': args.batch_size if args.batch_size is not None else (256 if sequential else 2048),
+        'train_batch_size': args.batch_size,
         'learning_rate': args.lr,
         'checkpoint_dir': args.checkpoint_dir,
         'save_latest': args.save_latest,
@@ -203,8 +185,10 @@ def main():
         if '=' not in kv:
             raise SystemExit(f'--cfg expects KEY=VALUE, got {kv!r}')
         k, v = kv.split('=', 1)
-        if k in ('protocol', 'run_group'):
-            parser.error(f'Use --{k.replace("_", "-")} instead of --cfg {k}=...')
+        if k in ('protocol', 'seq_cutoffs', 'seq_split', 'seq_max_len', 'seq_encoder'):
+            parser.error(f'{k} is no longer used: all runs use chronological leave-one-out')
+        if k == 'run_group':
+            parser.error('Use --run-group instead of --cfg run_group=...')
         v = yaml.safe_load(v)
         if isinstance(v, str):
             try:
@@ -222,12 +206,10 @@ def main():
         base_config['text_feature_file'] = args.text_feature_file
     if args.vision_feature_file is not None:
         base_config['vision_feature_file'] = args.vision_feature_file
-    if sequential:
-        base_config['feature_tag'] = mode_tag
-        # Group the score dumps with their matching report/checkpoint namespace.
-        base_config['recommend_topk'] = os.path.join(base_config.get('recommend_topk', 'recommend_topk'), scope)
-        if int(base_config['epochs']) < 1 or int(base_config.get('eval_step', 1)) < 1:
-            parser.error('Sequential runs need positive epochs and eval_step')
+    base_config['feature_tag'] = mode_tag
+    base_config['recommend_topk'] = os.path.join(base_config.get('recommend_topk', 'recommend_topk'), scope)
+    if int(base_config['epochs']) < 1 or int(base_config.get('eval_step', 1)) < 1:
+        parser.error('Epochs and eval_step must be positive')
 
     try:
         device = resolve_device(base_config.get('device'), use_gpu=base_config.get('use_gpu', True),
@@ -241,7 +223,6 @@ def main():
         live = LiveState(wrapper or 'raw', queue, device_name=device_label(device), reports_dir=reports_dir)
     monitor = TrainingStudioMonitor(queue_jobs=queue, feature_mode=mode_tag,
                                     device_name=device_label(device), live=live)
-    monitor.protocol = args.protocol
     monitor.run_group = args.run_group
 
     # Reports are rewritten after every job, so an interrupted queue keeps its finished records
@@ -332,7 +313,7 @@ def main():
 
         if live and wrapper and not args.no_save_model and rec.get('status') in ('✓ CONVERGED', '✓ COMPLETED'):
             run_significance(wrapper, model_name, dataset_name, ckpt_root, live.dir, device,
-                             data_dir=config['data_path'], protocol=args.protocol, run_group=args.run_group)
+                             data_dir=config['data_path'], run_group=args.run_group)
 
     # Render Final Rich Summary Table
     monitor.render_final_summary()

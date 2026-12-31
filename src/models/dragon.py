@@ -14,7 +14,7 @@ import torch_geometric
 
 from common.abstract_recommender import GeneralRecommender
 from utils.graph_ops import knn_coo
-from utils.file_io import atomic_open
+from utils.utils import load_user_graph
 from common.loss import BPRLoss, EmbLoss
 from common.init import xavier_uniform_initialization
 
@@ -59,15 +59,7 @@ class DRAGON(GeneralRecommender):
         self.mm_adj = None
 
         dataset_path = os.path.abspath(config['data_path'] + config['dataset'])
-        user_graph_path = os.path.join(dataset_path, config['user_graph_dict_file'])
-        if not os.path.exists(user_graph_path):
-            from utils.utils import generate_user_graph_dict_from_inter
-            train_inter = dataset.inter_matrix(form='coo')
-            self.user_graph_dict = generate_user_graph_dict_from_inter(train_inter, self.num_user)
-            with atomic_open(user_graph_path, 'wb') as stream:
-                np.save(stream, self.user_graph_dict, allow_pickle=True)
-        else:
-            self.user_graph_dict = np.load(user_graph_path, allow_pickle=True).item()
+        self.user_graph_dict = load_user_graph(dataset, self.num_user, self.interaction_cache_dir(dataset_path))
 
         self._dataset_path = dataset_path
 

@@ -49,6 +49,6 @@ class CompanionFilter(FeatureTransformWrapper):
             self.fixed(f'responses_{key}', responses)
             self.coeff[key] = torch.nn.Parameter(self._raw(key).new_zeros(order))
 
-    def correction(self, key, ids):
-        responses = getattr(self, f'responses_{key}').index_select(1, ids)
+    def correction(self, key):
+        responses = getattr(self, f'responses_{key}')
         return torch.einsum('l,lnd->nd', self.coeff[key], responses)

@@ -108,7 +108,7 @@ def full_sort_predict(self, interaction):
 | --- | --- |
 | `calculate_loss` | Training triplets `(users, pos, neg)` as the first three rows -> a tuple with backbone losses and one scalar head loss. The compatibility check requires negative sampling and rejects user-only batches. |
 | `forward` | A batch with user IDs in row `0`, as in evaluation -> `(backbone_scores, head_scores)`, each `[B, N]`. |
-| `full_sort_predict` | `[users, train_mask]` -> blended `[B, N]` scores. |
+| `full_sort_predict` | `[users, empty_mask]` -> blended `[B, N]` scores. |
 
 ## Configuration
 
@@ -119,5 +119,5 @@ def full_sort_predict(self, interaction):
 | `wrapper_head_tau` | `0.1` | Temperature in the cosine score. |
 
 ```bash
-./run_improved.sh --protocol static --wrapper fusion -m VBPR -d baby --cfg wrapper_gamma=0.25
+./run_improved.sh --wrapper fusion -m VBPR -d baby --cfg wrapper_gamma=0.25
 ```

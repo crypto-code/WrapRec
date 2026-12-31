@@ -28,20 +28,18 @@ def contains_sorted(keys, queries):
     return (keys[idx] == q).view_as(queries)
 
 
-def validation_pairs(train, positives, users, device):
-    """Sparse mask coordinates and sorted positive keys for one validation tile."""
-    seen = train[users].tocoo()
+def validation_pairs(positives, users, device):
+    """Sorted positive keys for one leave-one-out validation tile."""
     held_out = positives[users].tocoo()
     to_ids = lambda a: torch.as_tensor(a, dtype=torch.long, device=device)
-    keys = held_out.row.astype(np.int64) * train.shape[1] + held_out.col
+    keys = held_out.row.astype(np.int64) * positives.shape[1] + held_out.col
     counts = np.bincount(held_out.row, minlength=len(users))
-    return to_ids(seen.row), to_ids(seen.col), to_ids(np.sort(keys)), to_ids(counts).clamp(min=1)
+    return to_ids(np.sort(keys)), to_ids(counts).clamp(min=1)
 
 
-def validation_recall(scores, pairs):
-    seen_row, seen_col, positive_keys, counts = pairs
-    scores[seen_row, seen_col] = -float('inf')
-    top = scores.topk(20, dim=1).indices
+def validation_recall(scores, pairs, catalog):
+    positive_keys, counts = pairs
+    top = catalog[scores.index_select(1, catalog).topk(min(20, len(catalog)), dim=1).indices]
     keys = torch.arange(top.size(0), device=top.device)[:, None] * scores.size(1) + top
     return (contains_sorted(positive_keys, keys).sum(dim=1).float() / counts).sum()
 

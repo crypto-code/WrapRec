@@ -2,12 +2,9 @@
 gpu_id: 0
 use_gpu: True
 seed: [999]
-protocol: sequential
 
 # multi-modal raw features
 data_path: '../data/'
-inter_splitting_label: 'x_label'
-filter_out_cod_start_users: True
 is_multimodal_model: True
 
 checkpoint_dir: 'saved'   # root; weights go to <root>/baseline/ (raw) or <root>/<wrapper>/

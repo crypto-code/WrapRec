@@ -15,9 +15,9 @@ flowchart TD
     features(["Original item features"]) --> contrast
     contrast --> residual("5 · Scale and add to original rows")
     features --> residual
-    residual --> backbone("MMSeq")
-    backbone --> loss(["Next-item ranking loss"])
-    backbone --> scores(["Catalog scores"])
+    residual --> base("Multimodal backbone")
+    base --> loss(["Backbone training loss"])
+    base --> scores(["Next-item catalog scores"])
 
     classDef input fill:#F1F5F9,stroke:#8494AA,color:#172338;
     classDef backbone fill:#E8F1FF,stroke:#5077B3,color:#172338;
@@ -26,7 +26,7 @@ flowchart TD
     classDef prediction fill:#E4F5EA,stroke:#488066,color:#163124;
     class history,features input;
     class windows,basis,gaps,contrast,residual module;
-    class backbone backbone;
+    class base backbone;
     class loss training;
     class scores prediction;
     linkStyle default stroke:#8190A7,stroke-width:1.5px;
@@ -57,14 +57,14 @@ If either group is empty, use $\Delta_i=0$. The backbone loss learns the single 
 
 | Stage | Source and behavior |
 | --- | --- |
-| 1–3 · Windows and closure | [`closure_groups`](../../src/wrappers/homology_closure.py) builds neighborhoods and enumerates gaps. `reduce_boundary` uses symmetric set difference for binary elimination. |
+| 1-3 · Windows and closure | [`closure_groups`](../../src/wrappers/homology_closure.py) builds neighborhoods and enumerates gaps. `reduce_boundary` uses symmetric set difference for binary elimination. |
 | 4 · Contrast | `HomologyClosure.fit_evidence` caches one displacement per item and modality. A cap of $b$ neighbors permits at most $b(b-1)/2$ gap tests per anchor; sparse elimination cost depends on boundary fill-in. |
-| 5 · Apply | The [shared sequential wrapper](README.md#shared-sequential-wrapper-contract) supplies corrected rows to MMSeq for both training and prediction. |
+| 5 · Apply | The [shared input wrapper](README.md#shared-input-wrapper-contract) installs the corrected feature tables for native training and prediction. |
 
 ## Configuration
 
 `wrapper_neighbors=24` (minimum 3) caps the neighborhood; `wrapper_history=24` caps each reference user's history. A hole in a small neighborhood may be filled outside it. Report how many anchors support both groups, and compare against unclassified or shuffled gaps before attributing a benefit to the rank test. [Simplicial closure](https://doi.org/10.1073/pnas.1800683115) provides related background.
 
 ```bash
-./run_improved.sh --wrapper homology_closure -d baby --run-group closure-study --cfg wrapper_neighbors=24
+./run_improved.sh --wrapper homology_closure -m FREEDOM -d baby --run-group closure-study --cfg wrapper_neighbors=24
 ```

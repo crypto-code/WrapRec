@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
-from make_demo_data import SEQ_CUTOFFS, make_sequential_demo
+from make_demo_data import make_demo_data
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from utils.configurator import Config
@@ -15,6 +15,7 @@ from utils.data_pipeline import make_loaders
 from utils.results_store import ckpt_file
 from utils.topk_evaluator import ranked_items
 from utils.utils import build_model, init_seed
+from eval_significance import load_checkpoint_model
 from wrappers import get_wrapper
 from wrappers.base import loss_to_tensor
 from wrappers.companion_filter import excess_action
@@ -60,31 +61,33 @@ def check_statistics():
     assert delta[5, 0] < 0 and delta[5, 1] == 0 and not delta[:5].any()
 
 
-def config_at(root):
-    return Config('MMSeq', 'wrapper_demo', dict(device='cpu', protocol='sequential', data_path=f'{root}/',
-                  seq_cutoffs=SEQ_CUTOFFS, seq_max_len=4, embedding_size=16, train_batch_size=16,
+def config_at(root, backbone):
+    return Config(backbone, 'wrapper_demo', dict(device='cpu', data_path=f'{root}/',
+                  embedding_size=16, train_batch_size=16, wrapper_graph_refresh=1,
                   eval_batch_size=16, epochs=2, seed=0, wrapper_pca_dim=7, save_recommended_topk=False,
                   checkpoint_dir=str(root / 'saved')), False)
 
 
 def check_time_and_candidates(data, valid, test):
     d = data.dataset
-    assert len(d.reference_sequences(24)) == 96 and all(len(row) == 10 for row in d.reference_sequences(24))
-    for loader, time, expected in [(valid, 14, [0, 4, 0, 7]), (test, 16, [0, 7, 0, 5])]:
-        row = loader.rows[loader.get_eval_users() == 96]
-        assert len(row) == 1 and d.times[row[0]] == time and d.items[row[0]] == 0
-        assert d.prefixes(row).tolist() == [expected]
+    assert len(d.reference_sequences(24)) == 97
+    assert d.reference_sequences(24) == test.context.reference_sequences(24)
+    for loader, target, expected in [(valid, 5, [0, 4, 0, 7]), (test, 0, [0, 4, 0, 7, 5])]:
+        assert loader.get_eval_items()[loader.get_eval_users().numpy() == 96].tolist() == [[target]]
+        assert loader.context.history.loc[lambda df: df.userID == 96, 'itemID'].tolist() == expected
+    assert 97 not in test.get_eval_users().tolist()  # Do not replace the final cold target with an earlier warm one.
+    assert d.graph_signature == valid.context.graph_signature != test.context.graph_signature
     assert 64 not in d.catalog and 0 in d.catalog
     # Even when the test-only item scores highest, it is not a candidate. Repeats are eligible.
     class Probe:
         def full_sort_predict(self, batch):
-            score = torch.zeros((len(batch), 65))
+            score = torch.zeros((len(batch[0]), 65))
             score[:, [0, 64]] = torch.tensor([1., 2.])
             return score
 
     assert torch.all(ranked_items(Probe(), test, next(iter(test)), 1) == 0)
     for batch in data:
-        assert (batch[:, -1] != batch[:, -2]).all() and (batch[:, -1] < 64).all()
+        assert (batch[1] != batch[2]).all() and (batch[2] < 64).all()
 
 
 def check_wrapper(name, cfg, data, validation):
@@ -93,18 +96,21 @@ def check_wrapper(name, cfg, data, validation):
     users = next(iter(validation))
     bare = build_model(cfg, data).eval()
     raw = bare.modal_features
+    native_weights = {key: bare.modal_parameter(key) for key in raw}
     with torch.no_grad():
         baseline = bare.full_sort_predict(users).clone()
     model = get_wrapper(name)(cfg, data, bare).eval()
     params = model.wrapper_params()
+    assert all(bare.modal_parameter(key) is weight for key, weight in native_weights.items())
     initial = [p.detach().clone() for p in params]
     with torch.no_grad():
         for key, table in model().items():
             assert torch.equal(table, raw[key]), name
-        assert torch.equal(model.full_sort_predict(users), baseline), name
+        torch.testing.assert_close(model.full_sort_predict(users), baseline)
     opt = torch.optim.Adam(model.parameters(), lr=0.01)
     for _ in range(3):
         model.train()
+        model.pre_epoch_processing()
         opt.zero_grad()
         loss = loss_to_tensor(model.calculate_loss(batch))
         assert torch.isfinite(loss), name
@@ -119,11 +125,12 @@ def check_wrapper(name, cfg, data, validation):
         expected = model.full_sort_predict(users).clone()
         assert torch.isfinite(expected).all(), name
         params[0].add_(1)
+        model.clear_eval_embedding()
         model.backbone.clear_eval_embedding()
         model.full_sort_predict(users)
         model.load_state_dict(saved)
         torch.testing.assert_close(model.full_sort_predict(users), expected)
-    print(name, 'passed')
+    print(cfg['model'], name, 'passed')
 
 
 def check_trainer(cfg, data, valid, test):
@@ -133,6 +140,7 @@ def check_trainer(cfg, data, valid, test):
         def evaluate(self, eval_data, is_test=False, idx=0):
             if eval_data is test:
                 assert is_test and self.calls == 0
+                assert self.model._graph_signature == test.context.graph_signature
                 self.calls += 1
             return super().evaluate(eval_data, is_test, idx)
 
@@ -141,21 +149,29 @@ def check_trainer(cfg, data, valid, test):
     trainer = CountTest(cfg, model)
     _, _, result = trainer.fit(data, valid, test)
     assert trainer.calls == 1
-    path = ckpt_file(cfg['checkpoint_dir'], 'MMSeq', 'wrapper_demo', 'raw')
+    path = ckpt_file(cfg['checkpoint_dir'], cfg['model'], 'wrapper_demo', 'raw')
     checkpoint = torch.load(path, map_location='cpu', weights_only=False)
     assert checkpoint['best_test_upon_valid'] == result
-    assert checkpoint['config']['sequence_signature'] == data.dataset.signature
-    print('Causal split, ranking and validation-selected test passed')
+    assert checkpoint['config']['next_item_signature'] == cfg['next_item_signature']
+    restored = load_checkpoint_model(cfg['model'], 'wrapper_demo', 'raw', cfg['checkpoint_dir'], 'cpu',
+                                     data_dir=cfg['data_path'])
+    assert restored.model._graph_signature == test.context.graph_signature
+    assert trainer.evaluate(restored.test_data) == result
+    print('Leave-one-out, ranking and validation-selected test passed')
 
 
 if __name__ == '__main__':
     check_statistics()
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
-        make_sequential_demo(root)
-        cfg = config_at(root)
+        make_demo_data(root)
+        cfg = config_at(root, 'VBPR')
         data, valid, test = make_loaders(cfg)
         check_time_and_candidates(data, valid, test)
         for wrapper in ('homology_closure', 'companion_filter', 'replicated_scattering', 'preference_tomography'):
             check_wrapper(wrapper, cfg, data, valid)
+        for name in ('ItemKNNCBF', 'FREEDOM'):
+            cfg = config_at(root, name)
+            data, valid, test = make_loaders(cfg)
+            check_wrapper('companion_filter', cfg, data, valid)
         check_trainer(cfg, data, valid, test)

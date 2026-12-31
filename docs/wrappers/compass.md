@@ -151,7 +151,7 @@ if self.use_route and self.use_prior:
 | --- | --- |
 | `_compose(f, users, pos, seq, keep)` | Fold ID, batch user IDs, positive item IDs or `None`, history IDs and Boolean visibility mask -> composed catalog scores, history summaries, and dense routing probabilities (or one zero per row if routing is absent or the graph and routed prior are both off). |
 | `calculate_loss` | Train user/positive rows with optional negative row -> tuple of backbone parts, scorer CE, enabled two-view and feature-prediction losses, routing balance, and optional MUSE KL, in that order. |
-| `forward` / `full_sort_predict` (inherited) | Batch with users in row `0` for inspection, or evaluation `[users, train_mask]` -> a pair of catalog score matrices or the deployed catalog scores. The scorer uses graph index `folds`, which includes all train users. |
+| `forward` / `full_sort_predict` (inherited) | Batch with users in row `0` for inspection, or evaluation `[users, empty_mask]` -> a pair of catalog score matrices or the deployed catalog scores. The scorer uses graph index `folds`, which includes all visible history users. |
 | `pre_epoch_processing()` | No batch -> runs the inherited hook and recomputes prior statistics if enabled. |
 
 ## Configuration
@@ -168,5 +168,5 @@ The [CHASE settings](chase.md#configuration) apply to the history encoder, loss 
 Use `cop=0 route=0` for the base CHASE-style scorer without these additions. `rank=0` disables expert residuals without disabling the router. With both the graph path and routed prior off, `_compose` returns raw scores and a zero routing placeholder; in this branch the balance term does not train the router.
 
 ```bash
-./run_improved.sh --protocol static --wrapper compass -m VBPR -d baby --cfg wrapper_folds=4
+./run_improved.sh --wrapper compass -m VBPR -d baby --cfg wrapper_folds=4
 ```

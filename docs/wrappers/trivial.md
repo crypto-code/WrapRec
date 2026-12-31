@@ -63,12 +63,12 @@ def full_sort_predict(self, interaction):
 | --- | --- |
 | `forward` | Backbone-specific positional and keyword arguments -> the backbone's own `forward` result. |
 | `calculate_loss` | Original training tensor -> the same one-element tensor or tuple of loss components the backbone returns. |
-| `full_sort_predict` | Evaluation `[users, train_mask]` -> the backbone's scores, with one row per batch user and one column per catalog item. |
+| `full_sort_predict` | Evaluation `[users, empty_mask]` -> the backbone's scores, with one row per user and one column per catalog item. |
 
 ## Configuration
 
 There are no wrapper-specific settings. Compare the following run with a [matched raw run](../BASELINES.md#compare-the-same-cell). With the same seed, settings, and deterministic execution, both arms should give the same results.
 
 ```bash
-./run_improved.sh --protocol static --wrapper trivial -m VBPR -d baby
+./run_improved.sh --wrapper trivial -m VBPR -d baby
 ```

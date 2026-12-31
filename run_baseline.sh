@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # WrapRec: Baseline Runner
-# Trains raw MMSeq by default. Sequential artifacts go to saved/sequential/<group>/
-# and reports/sequential/<group>/. Use --protocol static for the original models,
-# checkpoints in saved/baseline/ and the original baseline reports.
+# Trains the original backbones for chronological leave-one-out. Artifacts are
+# saved under saved/next_item/<group>/ and reports/next_item/<group>/.
 # ./run_improved.sh trains the same models, with the same hyperparameters (read
 # via --print-args below), wrapped by a wrapper from src/wrappers/.
 #
@@ -12,11 +11,11 @@
 # The live dashboard shows the stored results and model diagrams even when every cell is skipped.
 #
 # Usage Examples:
-#   ./run_baseline.sh                         # MMSeq on all four datasets
+#   ./run_baseline.sh                         # all 21 backbones on all four datasets
 #   ./run_baseline.sh -d sports --run-group comparison
-#   ./run_baseline.sh --protocol static -m FREEDOM -d sports
-#   ./run_baseline.sh --protocol static -m "FREEDOM BM3" -d sports
-#   ./run_baseline.sh --protocol static -m all -d sports
+#   ./run_baseline.sh -m FREEDOM -d sports
+#   ./run_baseline.sh -m "FREEDOM BM3" -d sports
+#   ./run_baseline.sh -m multimodal -d sports
 # ==============================================================================
 
 set -e
@@ -49,13 +48,12 @@ ALL_MODELS="BPR LightGCN LayerGCN SELFCFED_LGN ItemKNNCBF VBPR GRCN MGCN MSCA MV
 ALL_DATASETS="baby clothing sports elec"
 
 # Defaults
-MODELS="all"             # static or sequential model suite (-m narrows it down)
+MODELS="all"             # -m narrows down the model suite
 DATASETS="$ALL_DATASETS"
-PROTOCOL=sequential
 RUN_GROUP=default
 EPOCHS=1000
 STOPPING_STEP=15
-BATCH_SIZE=""
+BATCH_SIZE=2048
 LR=0.001
 EXTRA_ARGS=()
 DASHBOARD=1
@@ -253,9 +251,6 @@ while [[ $# -gt 0 ]]; do
             DASH_KEEP=1
             shift
             ;;
-        --protocol)
-            PROTOCOL="$2"; shift 2
-            ;;
         --run-group)
             RUN_GROUP="$2"; shift 2
             ;;
@@ -305,16 +300,15 @@ while [[ $# -gt 0 ]]; do
             echo "Usage: ./run_baseline.sh [OPTIONS]"
             echo ""
             echo "Execution Targets:"
-            echo "  --all-models         Active suite: MMSeq (sequential) or all 21 static models"
-            echo "  --all-multimodal     MMSeq (sequential) or all 17 multimodal static models"
-            echo "  --all-cf             All 4 ID-only baselines; requires --protocol static"
+            echo "  --all-models         All 21 leave-one-out backbones"
+            echo "  --all-multimodal     All 17 multimodal backbones"
+            echo "  --all-cf             All 4 ID-only baselines"
             echo "  --all-datasets       Run across all 4 datasets (baby clothing sports elec)"
-            echo "  --protocol MODE      sequential (default, MMSeq) or static"
-            echo "  --run-group NAME     Sequential report/checkpoint group (default: default)"
+            echo "  --run-group NAME     Next-item report/checkpoint group (default: default)"
             echo "  -m, --models STR     Specific model(s) (e.g. 'FREEDOM', 'BM3', 'all', 'multimodal', 'cf'); default: all"
             echo "  -d, --datasets STR   Specific dataset(s) (e.g. 'sports', 'baby', 'all'); default: all"
             echo "  -j, --jobs N         Run up to N model/dataset pairs concurrently (default: 1)"
-            echo "  Cells with a stored result for the current protocol and group are reused"
+            echo "  Cells with a stored result for the chosen run group are reused"
             echo "  --no-dashboard       Do not start the live web dashboard (default: http://127.0.0.1:8765, or the next free port; --dashboard-port N = first port tried)"
             echo "                       After the runs it stays up until q / Ctrl-C (--keep-dashboard: also without a terminal)"
             echo "  --force_retrain      Ignore existing checkpoints and restart from epoch 0"
@@ -325,7 +319,7 @@ while [[ $# -gt 0 ]]; do
             echo "Training Controls:"
             echo "  -e, --epochs INT     Max epochs (default: 1000)"
             echo "  -s, --stopping INT   Early stopping patience (default: 15)"
-            echo "  -b, --batch_size INT Training batch size (default: 2048 static, 256 sequential)"
+            echo "  -b, --batch_size INT Native training batch size (default: 2048)"
             echo "  --lr FLOAT           Learning rate (default: 0.001)"
             exit 0
             ;;
@@ -337,13 +331,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Expand keywords if specified via -m or -d
-if [[ "$PROTOCOL" == sequential ]]; then
-    case "${MODELS,,}" in all|multimodal) MODELS=MMSeq ;; esac
-    BATCH_SIZE="${BATCH_SIZE:-256}"
-else
-    case "${MODELS,,}" in all) MODELS="$ALL_MODELS" ;; multimodal) MODELS="$ALL_MULTIMODAL_MODELS" ;; cf) MODELS="$ALL_CF_MODELS" ;; esac
-    BATCH_SIZE="${BATCH_SIZE:-2048}"
-fi
+case "${MODELS,,}" in all) MODELS="$ALL_MODELS" ;; multimodal) MODELS="$ALL_MULTIMODAL_MODELS" ;; cf) MODELS="$ALL_CF_MODELS" ;; esac
 
 if [ "${DATASETS,,}" = "all" ]; then
     DATASETS="$ALL_DATASETS"
@@ -351,7 +339,7 @@ fi
 
 echo "=================================================================="
 echo "  WrapRec Baseline Runner (raw features)"
-echo "  Protocol: $PROTOCOL"
+echo "  Next-item evaluation: chronological leave-one-out"
 echo "  Models:   $MODELS"
 echo "  Datasets: $DATASETS"
 echo "  Epochs:   $EPOCHS (patience: $STOPPING_STEP)"
@@ -364,5 +352,5 @@ if [[ "$DASHBOARD" == 0 ]]; then QUEUE_OPTIONS+=(--no-dashboard); fi
 if [[ "${DASH_KEEP:-0}" == 1 ]]; then QUEUE_OPTIONS+=(--keep-dashboard); fi
 exec "$PYTHON" "$WORKDIR/scripts/run_queue.py" --models "$MODELS" --datasets "$DATASETS" --jobs "$JOBS" \
     --epochs "$EPOCHS" --stopping-step "$STOPPING_STEP" --batch-size "$BATCH_SIZE" --lr "$LR" \
-    --protocol "$PROTOCOL" --run-group "$RUN_GROUP" \
+    --run-group "$RUN_GROUP" \
     --dashboard-port "$DASHBOARD_PORT" "${QUEUE_OPTIONS[@]}" -- "${EXTRA_ARGS[@]}"

@@ -129,7 +129,9 @@ class RoarWrapper(FeatureGraphState, GeneralRecommenderWrapper):
         freq = np.asarray(self._train_csr.sum(0)).ravel()
         self.register_buffer('phi', torch.as_tensor(np.clip(np.log(30) - np.log(np.maximum(freq, 1)), -2, 2),
                                                     dtype=torch.float32), persistent=False)
-        seq, n_train = train_histories(config, self.n_users, int(hp('history', 24)))
+        self.interaction_view = dataloader.dataset
+        self.register_buffer('validation_catalog', torch.from_numpy(self.interaction_view.catalog), persistent=False)
+        seq, n_train = train_histories(self.interaction_view, self.n_users, int(hp('history', 24)))
         if n_train != coo.nnz:
             warnings.warn(f'roar: {n_train} train rows in the .inter file but {coo.nnz} in the dataloader')
         self.register_buffer('hseq', seq, persistent=False)
@@ -318,7 +320,7 @@ class RoarWrapper(FeatureGraphState, GeneralRecommenderWrapper):
     # ------------------------------------------------------------------ validation-only choice of c
     def _validation(self):
         if self._val is None:
-            csr = valid_positives(self.config, self.n_users, self.n_items)
+            csr = valid_positives(self.interaction_view, self.n_users, self.n_items)
             users = np.flatnonzero(csr.getnnz(axis=1) > 0)
             if len(users) > self.c_users:
                 users = np.sort(np.random.RandomState(0).choice(users, self.c_users, replace=False))
@@ -341,9 +343,9 @@ class RoarWrapper(FeatureGraphState, GeneralRecommenderWrapper):
             sd = s_b.std(1, keepdim=True).clamp(min=1e-6)
             base = sd * self.scorer.lam(self.phi)[None, :] * orth_project(g, (s_b - s_b.mean(1, keepdim=True)) / sd)
             base = base * (n_u > 0).float()[:, None]
-            pairs = validation_pairs(self._train_csr, vcsr, un, s_b.device)
+            pairs = validation_pairs(vcsr, un, s_b.device)
             for i, c in enumerate(grid):
-                rec[i] += validation_recall(s_b + c * base, pairs)
+                rec[i] += validation_recall(s_b + c * base, pairs, self.validation_catalog)
         best = 0
         for i in range(1, len(grid)):
             if rec[i] > rec[best]:

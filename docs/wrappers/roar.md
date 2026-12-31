@@ -96,11 +96,11 @@ S_{\mathrm{out},bj} &= S_{B,bj} + I_b\,c\,\lambda_j\,\sigma_{B,b}\,g_{bj}^\perp.
 \end{aligned}
 $$
 
-Orthogonality is computed before applying the item-wise gate. The frequency gate starts at $0.5$ for all items; unlike the CHASE gate it is used only in no-gradient evaluation and validation, so this objective does not train its parameters. With `wrapper_c=auto`, validation Recall@20 selects $c$ every `wrapper_c_every` epochs on a fixed sample of up to `wrapper_c_users` users with validation positives. It tests `[0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]` after train-item masking; ties keep the earliest candidate. A numeric `wrapper_c` bypasses selection. At $c=0$, only the score residual is disabled; active feature and user-table changes still apply.
+Orthogonality is computed before applying the item-wise gate. The frequency gate starts at $0.5$ for all items and is used only in no-gradient evaluation and validation. With `wrapper_c=auto`, validation Recall@20 selects $c$ every `wrapper_c_every` epochs on a fixed sample of up to `wrapper_c_users` users, ranking the train-observed catalog with repeats eligible. A numeric `wrapper_c` bypasses selection. At $c=0$, only the score residual is disabled; active feature and user-table changes still apply.
 
 ## Implementation
 
-`__init__(config, dataloader, backbone)` reads at least one [backbone or dataset feature table](../WRAPPERS.md#read-or-change-backbone-inputs) for the scorer. ROAR uses the train matrix for counts and membership and re-reads the file's train rows for `[U, history]` [histories](../DATA_PIPELINE.md#histories-for-content-scorers). Compatibility requires user/positive batches; if no negative is supplied, the scorer draws one uniformly for its own loss. The wrapper reads validation positives only for automatic blend selection. Below, $B$ is the current batch size.
+`__init__(config, dataloader, backbone)` reads at least one [backbone or dataset feature table](../WRAPPERS.md#read-or-change-backbone-inputs). ROAR uses the visible interaction matrix for counts and membership and the same snapshot for [padded histories](../DATA_PIPELINE.md#histories-for-content-scorers). The test snapshot includes the penultimate event. Batches need user and positive rows; if no negative is supplied, the scorer draws one uniformly for its own loss. Penultimate validation targets are used only for automatic blend selection. Below, $B$ is the current batch size.
 
 ### Code mapping
 
@@ -148,7 +148,7 @@ return s_b + extra * (n_u > 0).float()[:, None]
 | --- | --- |
 | `calculate_loss` | User and positive rows, with optional negatives -> backbone parts, weighted scorer CE, optional KL, and optional alignment, decorrelation, and prototype balance, in that order. |
 | `forward` | Batch with user IDs at index `0`, compatible with backbone scoring -> `(backbone_scores, residual_scores)`, each `[B, N]`, for inspection. The call does not install fresh adapted features; `full_sort_predict` handles deployment. |
-| `full_sort_predict` | `[users, train_mask]` -> `[B, N]` scores; installs features then uses `_fuse` for nonzero `c_val`. |
+| `full_sort_predict` | `[users, empty_mask]` -> `[B, N]` scores; installs features then uses `_fuse` for nonzero `c_val`. |
 | `pre_epoch_processing()` | No batch -> performs any scheduled feature graph refresh, then calls the backbone hook. |
 | `post_epoch_processing()` | No batch -> calls the backbone hook and, at the configured interval in auto mode, updates `c_val` and returns a log message. |
 
@@ -169,5 +169,5 @@ Pass settings as `--cfg wrapper_<key>=VALUE`:
 | Blend and optimizer | `c=auto`, `c_every=1`, `c_users=4096`, `lr=0.002`, `wd=0.0001` | Auto or numeric blend weight, validation interval and user cap, and wrapper learning rate and weight decay. |
 
 ```bash
-./run_improved.sh --protocol static --wrapper roar -m VBPR -d baby --cfg wrapper_user=none
+./run_improved.sh --wrapper roar -m VBPR -d baby --cfg wrapper_user=none
 ```

@@ -12,21 +12,21 @@ Add one Python module to [`src/wrappers/`](../src/wrappers/) and register its cl
 | Change the objective while serving the backbone's scores | [`distill`](../src/wrappers/distill.py) | Define the extra loss and which parameters it can update. |
 | Add history-based scoring with validation tuning | [`chase`](../src/wrappers/chase.py) and [`muse`](../src/wrappers/muse.py) | Define the train-only history representation, training visibility, and validation-only selection rule. |
 
-Before choosing a backbone, check its [batch layout](DATA_PIPELINE.md#training-batches) and declare the compatible `protocols` on your class. The default training protocol is sequential; this tutorial explicitly runs static because its loss expects user/item triplets. For MMSeq input wrappers, use the [sequential contract](wrappers/README.md#shared-sequential-wrapper-contract). Use `supports` to declare feature or scoring prerequisites.
+Before choosing a backbone, check its [native batch layout](DATA_PIPELINE.md#training-batches). This tutorial uses VBPR's user/item triplets with the shared leave-one-out benchmark. For input corrections, see the [collaborative wrapper contract](wrappers/README.md#shared-input-wrapper-contract). Use `supports` to declare feature or scoring prerequisites.
 
 ## Prepare the demo inputs
 
 From the checkout root, [install the dependencies](README.md#install) and activate `.venv`. Generate the registered `wrapper_demo` dataset once; this command refuses to overwrite an existing demo folder:
 
 ```bash
-python scripts/make_demo_data.py --protocol static
+python scripts/make_demo_data.py
 ```
 
 | File created under `data/wrapper_demo/` | Contents |
 | --- | --- |
-| `wrapper_demo.inter` | 16 users, 64 items, five train interactions plus one validation and one test interaction per user. The loader uses `userID`, `itemID`, and `x_label`; timestamps are also included. |
-| `text_feat.npy` | `float32 [64, 8]`; row `j` describes item `j`. This is the tutorial head's input. |
-| `image_feat.npy` | `float32 [64, 12]`; VBPR can use both feature tables. |
+| `wrapper_demo.inter` | Timestamped histories for leave-one-out; the fixture includes ties, repeats and a cold test target. |
+| `text_feat.npy` | `float32 [65, 8]`; row `j` describes item `j`. This is the tutorial head's input. |
+| `image_feat.npy` | `float32 [65, 12]`; VBPR can use both feature tables. |
 
 The example uses VBPR, which supplies user/positive/negative triplets and a scoring method for the full catalog. The demo is generated locally and needs no dataset download.
 
@@ -84,10 +84,10 @@ class TextBias(GeneralRecommenderWrapper):
 | Example method | Input | Return value or effect |
 | --- | --- | --- |
 | `supports` | The fresh VBPR backbone and resolved config | `(True, "")` for text features with triplet sampling; otherwise `(False, reason)` and the cell is skipped. |
-| `__init__` | `config`, the training `dataloader`, and `backbone` | Returns `None`. Registers the normalized text buffer `[64, 8]` and a trainable linear head with weight `[1, 8]`. |
+| `__init__` | `config`, the training `dataloader`, and `backbone` | Returns `None`. Registers the normalized text buffer `[65, 8]` and a trainable linear head with weight `[1, 8]`. |
 | `forward` | Text rows `float32 [K, 8]`, same device as the head | `float32 [K]`, one bias per row. `K` is the number of selected items or the full catalog. |
 | `calculate_loss` | `torch.long [3, B]`: users, positives, negatives | `(base_loss, bias_loss)` with one element in each term. The private head is trained by `softplus(bias(neg) - bias(pos))`, averaged over the batch. |
-| `full_sort_predict` | `[users, train_mask]`, described in the [evaluation contract](WRAPPERS.md#required-methods-and-return-values) | A new `[B, 64]` tensor: VBPR's scores plus `scale * bias`, broadcast across users. The trainer applies the mask after the call. |
+| `full_sort_predict` | `[users, empty_mask]`, described in the [evaluation contract](WRAPPERS.md#required-methods-and-return-values) | A new `[B, 65]` tensor: VBPR's scores plus `scale * bias`, broadcast across users. The evaluator ranks the train-observed items. |
 
 `text` is reconstructed from the matching text file on reload. `head` is a trainable child module and its weight is checkpointed. `hp("text_bias_scale", 0.1)` reads `wrapper_text_bias_scale`; the default lives in the class. Module discovery uses the decorator in `src/wrappers/text_bias.py`.
 
@@ -97,15 +97,15 @@ From the checkout root, confirm that `text_bias` appears in the launcher's `Wrap
 
 ```bash
 ./run_improved.sh --help
-./run_improved.sh --protocol static --wrapper text_bias -m VBPR -d wrapper_demo -e 1 -b 16 --no-dashboard \
+./run_improved.sh --wrapper text_bias -m VBPR -d wrapper_demo -e 1 -b 16 --no-dashboard \
   --device auto --cfg eval_batch_size=4 wrapper_text_bias_scale=0.1
 ```
 
-The run writes `saved/text_bias/VBPR-wrapper_demo-text_bias-best.pth` and `reports/text_bias_results.md`. `--device auto` selects CUDA, MPS, or CPU in that order; use `--device mps` to require Metal or `--device cpu` to compare against CPU. If you rerun this cell after editing the wrapper, add `--force_retrain` to replace its saved result. For a research trial, select the real dataset in place of `wrapper_demo` and [match the baseline settings](BASELINES.md#compare-the-same-cell).
+The run writes `saved/next_item/default/text_bias/VBPR-wrapper_demo-text_bias-best.pth` and `reports/next_item/default/text_bias_results.md`. `--device auto` selects CUDA, MPS, or CPU in that order. If you rerun after editing the wrapper, use a new run group or `--force_retrain`. For a benchmark run, select the real dataset in place of `wrapper_demo` and [match the baseline settings](BASELINES.md#compare-the-same-cell).
 
 ## Reload and score
 
-[`load_checkpoint_model`](../scripts/eval_significance.py) rebuilds the backbone and wrapper from the saved model config and this checkout's `data/` directory before loading their weights. For data stored elsewhere, pass `data_dir=` with the parent directory of `wrapper_demo/`. With the same files and wrapper module in place:
+[`load_checkpoint_model`](../scripts/eval_significance.py) rebuilds the backbone and wrapper for the requested history snapshot before loading the selected weights. Use `split='valid'` with `valid_data`; the default `split='test'` adds the penultimate events for scoring `test_data`. For data stored outside the checkout, pass the parent directory of `wrapper_demo/` as `data_dir=`:
 
 ```bash
 PYTHONPATH=src python - <<'PY'
@@ -113,24 +113,24 @@ import torch
 
 from scripts.eval_significance import load_checkpoint_model
 
-run = load_checkpoint_model("VBPR", "wrapper_demo", "text_bias", "saved", "auto")
+run = load_checkpoint_model("VBPR", "wrapper_demo", "text_bias", "saved/next_item/default", "auto", split="valid")
 batch = next(iter(run.valid_data))
-users, train_mask = batch
+users, empty_mask = batch
 with torch.no_grad():
     scores = run.model.full_sort_predict(batch)
-assert users.shape == (4,) and users.dtype == train_mask.dtype == torch.long
-assert train_mask.shape == (2, 20)  # five train pairs for each of the four users
-assert scores.shape == (4, 64) and scores.device == users.device
+assert users.shape == (4,) and users.dtype == empty_mask.dtype == torch.long
+assert empty_mask.shape == (2, 0)
+assert scores.shape == (4, 65) and scores.device == users.device
 assert torch.isfinite(scores).all()
 print(f"scores={tuple(scores.shape)}, dtype={scores.dtype}, device={scores.device}")
 PY
 ```
 
-Expect `scores=(4, 64), dtype=torch.float32, device=...`. These are pre-mask scores; column `j` is item `j`. For a checkpoint comparison, use the [paired evaluator](RESULTS.md#paired-significance).
+Expect `scores=(4, 65), dtype=torch.float32, device=...`. Column `j` is item `j` before catalog filtering. For a checkpoint comparison, use the [paired evaluator](RESULTS.md#paired-significance).
 
 ## Check your own wrapper
 
 - Run a real batch through `calculate_loss` and backpropagate the sum. Check finite loss components and gradients on the intended wrapper and backbone parameters. Test the unsupported batch or modality paths you declare in `supports`.
-- Check evaluation scores on a real user batch: shape `[B, N]`, column `j` for item `j`, and a fresh writable tensor (the trainer masks it in place). For a no-op setting, compare raw scores with the same backbone weights.
+- Check evaluation scores on a real user batch: shape `[B, N]` with column `j` for item `j`. For a no-op setting, compare raw scores with the same backbone weights and history snapshot.
 - If you change item features, verify the backbone actually reads the new values and refreshes any derived graphs as intended. If you cache a representation or fit a blend weight, verify it can be rebuilt or restored from the same train data and saved state. Tune any selection rule on validation only.
 - If you claim stack support, run the intended order and reload a checkpoint for the entire stack. Keep the wrapper code and resolved settings with the experiment so it can be scored later.

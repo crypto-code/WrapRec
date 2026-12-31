@@ -76,7 +76,7 @@ def forward(self, inp):
 | --- | --- |
 | `forward()` | Stored feature buffers and learned maps -> a dict of present modality keys (`v`/`t`) with `[N, D_m]` tensors. |
 | `calculate_loss(interaction)` | Original training batch -> the backbone's scalar or tuple after installing the features. Gradients to the adapter come through this loss. |
-| `full_sort_predict(interaction)` | `[users, train_mask]` -> the backbone's `[B, N]` scores after installing the features. |
+| `full_sort_predict(interaction)` | `[users, empty_mask]` -> the backbone's `[B, N]` scores after installing the features. |
 | `pre_epoch_processing()` | No batch -> refreshes supported feature graphs at the configured interval with gradients off, then runs the backbone hook. |
 
 With the default interval, the first refresh is before epoch 6. Checkpoints store learned maps, active feature graph state when exposed, and the epoch counter. Legacy checkpoints without graph state rebuild it on load if refreshes are enabled. This uses [the backbone graph hook](../WRAPPERS.md#read-or-change-backbone-inputs) without writing to its raw-feature disk cache. The adapter requires at least one backbone modality and rejects a non-gradient backbone such as ItemKNNCBF. The loss must consume live input features (as in [VBPR](../../src/models/vbpr.py#L42-L48)) for the adapter to learn.
@@ -89,5 +89,5 @@ With the default interval, the first refresh is before epoch 6. Checkpoints stor
 | `wrapper_graph_refresh` | `5` | Refresh interval in epochs; `0` disables wrapper refreshes. |
 
 ```bash
-./run_improved.sh --protocol static --wrapper adapter -m VBPR -d baby --cfg wrapper_rank=32
+./run_improved.sh --wrapper adapter -m VBPR -d baby --cfg wrapper_rank=32
 ```

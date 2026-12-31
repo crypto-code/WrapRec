@@ -40,7 +40,6 @@ class AbstractDataLoader(object):
         self,
         config,
         dataset,
-        additional_dataset=None,
         batch_size=1,
         neg_sampling=False,
         shuffle=False,
@@ -54,7 +53,6 @@ class AbstractDataLoader(object):
         # elif config['model_type'] == ModelType.SEQUENTIAL:
         #     # sort instances
         #     pass
-        self.additional_dataset = additional_dataset
         self.batch_size = batch_size
         self.step = batch_size
         self.shuffle = shuffle
@@ -115,7 +113,6 @@ class TrainDataLoader(AbstractDataLoader):
         super().__init__(
             config,
             dataset,
-            additional_dataset=None,
             batch_size=batch_size,
             neg_sampling=True,
             shuffle=shuffle,
@@ -141,6 +138,10 @@ class TrainDataLoader(AbstractDataLoader):
             self.sample_func = self._get_non_neg_sample
 
         self._get_history_items_u()
+        self._users_without_negatives = ({u for u, seen in self.history_items_per_u.items()
+                                         if len(seen) == self.all_item_len}
+                                        if self.sample_func == self._get_neg_sample else set())
+        self._set_pairwise_rows()
         self.neighborhood_loss_required = config["use_neighborhood_loss"]
         if self.neighborhood_loss_required:
             self.history_users_per_i = {}
@@ -156,12 +157,19 @@ class TrainDataLoader(AbstractDataLoader):
         # sort & random
         if self.shuffle:
             self.dataset = self.dataset_bk.copy(self.dataset_bk.df)
+            self._set_pairwise_rows()
         self.all_items.sort()
         if self.use_full_sampling:
             self.all_uids.sort()
         random.shuffle(self.all_items)
-        # reorder dataset as default (chronological order)
-        # self.dataset.sort_by_chronological()
+
+    def reference_sequences(self, limit):
+        return self.dataset.reference_sequences(limit)
+
+    def _set_pairwise_rows(self):
+        # Keep these events in the graph, but avoid an endless negative-sampling loop.
+        self._pairwise_rows = (np.flatnonzero(~self.dataset.df[self.dataset.uid_field].isin(self._users_without_negatives))
+                               if self._users_without_negatives else None)
 
     def inter_matrix(self, form="coo", value_field=None):
         """Get sparse matrix that describe interactions between user_id and item_id.
@@ -241,10 +249,13 @@ class TrainDataLoader(AbstractDataLoader):
     def pr_end(self):
         if self.use_full_sampling:
             return len(self.all_uids)
+        if self._pairwise_rows is not None:
+            return len(self._pairwise_rows)
         return len(self.dataset)
 
     def _shuffle(self):
         self.dataset.shuffle()
+        self._set_pairwise_rows()
         if self.use_full_sampling:
             np.random.shuffle(self.all_uids)
 
@@ -252,7 +263,8 @@ class TrainDataLoader(AbstractDataLoader):
         return self.sample_func()
 
     def _get_neg_sample(self):
-        cur_data = self.dataset[self.pr : self.pr + self.step]
+        span = slice(self.pr, self.pr + self.step)
+        cur_data = self.dataset[span] if self._pairwise_rows is None else self.dataset[self._pairwise_rows[span]]
         self.pr += self.step
         # to tensor
         user_tensor = (
@@ -405,100 +417,30 @@ class TrainDataLoader(AbstractDataLoader):
         return self.history_users_per_i
 
 
-class EvalDataLoader(AbstractDataLoader):
-    """
-    additional_dataset: training dataset in evaluation
-    """
+class EvalDataLoader:
+    """One held-out item per user; only user IDs enter native backbone prediction."""
 
-    def __init__(
-        self, config, dataset, additional_dataset=None, batch_size=1, shuffle=False
-    ):
-        super().__init__(
-            config,
-            dataset,
-            additional_dataset=additional_dataset,
-            batch_size=batch_size,
-            neg_sampling=False,
-            shuffle=shuffle,
-        )
+    def __init__(self, config, targets, *, context, batch_size):
+        self.context = context
+        self.batch_size = batch_size
+        self.eval_u = torch.as_tensor(targets[context.uid_field].to_numpy(copy=True), dtype=torch.long,
+                                      device=config['device'])
+        self.items = targets[context.iid_field].to_numpy(dtype=np.int64)[:, None]
+        self.catalog = torch.as_tensor(context.catalog, dtype=torch.long, device=config['device'])
+        self.empty_mask = torch.empty((2, 0), dtype=torch.long, device=config['device'])
 
-        if additional_dataset is None:
-            raise ValueError("Training datasets is nan")
-        self.eval_items_per_u = []
-        self.eval_len_list = []
-        self.train_pos_len_list = []
+    def __len__(self):
+        return math.ceil(len(self.eval_u) / self.batch_size)
 
-        self.eval_u = self.dataset.df[self.dataset.uid_field].unique()
-        # special for eval dataloader
-        self.pos_items_per_u = self._get_pos_items_per_u(self.eval_u).to(self.device)
-        self._get_eval_items_per_u(self.eval_u)
-        # to device
-        self.eval_u = torch.tensor(self.eval_u).type(torch.LongTensor).to(self.device)
+    def __iter__(self):
+        for users in self.eval_u.split(self.batch_size):
+            yield [users, self.empty_mask]  # repeated consumption is eligible
 
-    @property
-    def pr_end(self):
-        return self.eval_u.shape[0]
-
-    def _shuffle(self):
-        self.dataset.shuffle()
-
-    def _next_batch_data(self):
-        inter_cnt = sum(self.train_pos_len_list[self.pr : self.pr + self.step])
-        batch_users = self.eval_u[self.pr : self.pr + self.step]
-        batch_mask_matrix = self.pos_items_per_u[
-            :, self.inter_pr : self.inter_pr + inter_cnt
-        ].clone()
-        # user_ids to index
-        batch_mask_matrix[0] -= self.pr
-        self.inter_pr += inter_cnt
-        self.pr += self.step
-
-        return [batch_users, batch_mask_matrix]
-
-    def _get_pos_items_per_u(self, eval_users):
-        """
-        history items in training dataset.
-        masking out positive items in evaluation
-        :return:
-        user_id - item_ids matrix
-        [[0, 0, ... , 1, ...],
-         [0, 1, ... , 0, ...]]
-        """
-        uid_field = self.additional_dataset.uid_field
-        iid_field = self.additional_dataset.iid_field
-        # load avail items for all uid
-        uid_freq = self.additional_dataset.df.groupby(uid_field)[iid_field]
-        u_ids = []
-        i_ids = []
-        for i, u in enumerate(eval_users):
-            u_ls = uid_freq.get_group(u).values
-            i_len = len(u_ls)
-            self.train_pos_len_list.append(i_len)
-            u_ids.extend([i] * i_len)
-            i_ids.extend(u_ls)
-        return torch.tensor([u_ids, i_ids]).type(torch.LongTensor)
-
-    def _get_eval_items_per_u(self, eval_users):
-        """
-        get evaluated items for each u
-        :return:
-        """
-        uid_field = self.dataset.uid_field
-        iid_field = self.dataset.iid_field
-        # load avail items for all uid
-        uid_freq = self.dataset.df.groupby(uid_field)[iid_field]
-        for u in eval_users:
-            u_ls = uid_freq.get_group(u).values
-            self.eval_len_list.append(len(u_ls))
-            self.eval_items_per_u.append(u_ls)
-        self.eval_len_list = np.asarray(self.eval_len_list)
-
-    # return pos_items for each u
     def get_eval_items(self):
-        return self.eval_items_per_u
+        return self.items
 
     def get_eval_len_list(self):
-        return self.eval_len_list
+        return np.ones(len(self.items), dtype=np.int64)
 
     def get_eval_users(self):
         return self.eval_u.cpu()

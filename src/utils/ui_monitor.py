@@ -219,9 +219,7 @@ def _comparison_section(records, deduped, mode_label):
     }
     pairs = {}
     for key, r in deduped.items():
-        if r.get('protocol') == 'sequential' and (
-            not r.get('sequence_signature') or r['sequence_signature'] != raw.get(key, {}).get('sequence_signature')
-        ):
+        if r.get('next_item_signature') != raw.get(key, {}).get('next_item_signature'):
             continue
         if (
             key in raw
@@ -237,7 +235,7 @@ def _comparison_section(records, deduped, mode_label):
     n = sum(len(v) for v in pairs.values())
     wins = sum(rel(a, b, "recall@20") > 0 for v in pairs.values() for a, b in v)
     example = next(iter(pairs.values()))[0][0]
-    options = f" --run-group {example['run_group']}" if example.get('run_group') else ' --protocol static'
+    options = f" --run-group {example.get('run_group', 'default')}"
     out = [
         f"\n## {mode_label} vs Baseline (test split)\n",
         f"Same model, same dataset, same hyperparameters; the baseline record is the raw run "
@@ -321,7 +319,7 @@ class TrainingStudioMonitor:
         self.console.print(panel)
 
     def start_job(self, dataset, model, total_epochs, feature_mode=None):
-        self.sequence_signature = None
+        self.next_item_signature = None
         self.current_dataset = dataset
         self.current_model = model
         self.current_feature_mode = feature_mode or self.feature_mode
@@ -558,9 +556,7 @@ class TrainingStudioMonitor:
             "map@20": best_test_result.get("map@20", 0.0),
             "status": status,
         }
-        if getattr(self, 'protocol', 'static') == 'sequential':
-            job_record.update(protocol='sequential', run_group=self.run_group,
-                              sequence_signature=self.sequence_signature)
+        job_record.update(run_group=getattr(self, 'run_group', 'default'), next_item_signature=self.next_item_signature)
         self.results_ledger.append(job_record)
         if self.live:
             self.live.finish_job(job_record)

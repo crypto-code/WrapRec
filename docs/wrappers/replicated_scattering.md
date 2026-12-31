@@ -19,9 +19,9 @@ flowchart TD
     scatterB --> product
     product --> residual("5 · Lift and add to original rows")
     features --> residual
-    residual --> base("MMSeq")
-    base --> loss(["Next-item ranking loss"])
-    base --> scores(["Catalog scores"])
+    residual --> base("Multimodal backbone")
+    base --> loss(["Backbone training loss"])
+    base --> scores(["Next-item catalog scores"])
 
     classDef input fill:#F1F5F9,stroke:#8494AA,color:#172338;
     classDef backbone fill:#E8F1FF,stroke:#5077B3,color:#172338;
@@ -55,15 +55,15 @@ With PCA directions $V$ and projected RMS $s$, learn a per-modality lift and add
 
 | Stage | Source and behavior |
 | --- | --- |
-| 1–2 · Windows and coordinates | [`ReplicatedScattering.fit_evidence`](../../src/wrappers/replicated_scattering.py) constructs both halves and fits a single seeded randomized PCA per modality. |
-| 3–4 · Fixed evidence | `incidence`, `rewire` and `scatter` compute second-order paths, center against the rewired windows and multiply. With $E$ incidences and $d$ coordinates, diffusion takes up to $O((M+1)J^2 2^J(E+N)d)$ operations for $M$ surrogates. |
-| 5 · Apply | `correction` selects item rows, applies [`ZeroInitResidual`](../../src/wrappers/modules/injector.py), and projects back. The checkpoint retains the fixed lift and evidence. |
+| 1-2 · Windows and coordinates | [`ReplicatedScattering.fit_evidence`](../../src/wrappers/replicated_scattering.py) constructs both halves and fits a single seeded randomized PCA per modality. |
+| 3-4 · Fixed evidence | `incidence`, `rewire` and `scatter` compute second-order paths, center against the rewired windows and multiply. With $E$ incidences and $d$ coordinates, diffusion takes up to $O((M+1)J^2 2^J(E+N)d)$ operations for $M$ surrogates. |
+| 5 · Apply | `correction` applies [`ZeroInitResidual`](../../src/wrappers/modules/injector.py) to the cached table and projects back. The [input wrapper](README.md#shared-input-wrapper-contract) installs the result; the checkpoint retains the fixed lift and evidence. |
 
 ## Configuration
 
 | Setting | Default |
 | --- | ---: |
-| `wrapper_levels` (2–6) | 3 |
+| `wrapper_levels` (2-6) | 3 |
 | `wrapper_surrogates` per half | 4 |
 | `wrapper_split_seed` | 0 |
 | `wrapper_pca_dim` (per modality) | 32 |
@@ -73,5 +73,5 @@ With PCA directions $V$ and projected RMS $s$, learn a per-modality lift and add
 The underlying [diffusion scattering transform](https://arxiv.org/abs/1806.08829) is established. To test whether replication matters, compare against pooled scattering and shuffle audience-B rows within matched degree groups.
 
 ```bash
-./run_improved.sh --wrapper replicated_scattering -d baby --run-group scattering-study --cfg wrapper_levels=3
+./run_improved.sh --wrapper replicated_scattering -m FREEDOM -d baby --run-group scattering-study --cfg wrapper_levels=3
 ```

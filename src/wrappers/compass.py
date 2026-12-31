@@ -80,7 +80,7 @@ class CompassWrapper(MuseWrapper):
         # ---- 1. co-purchase graphs, graph-filtered item codes, direct evidence channel ------------------
         if self.use_cop:
             cap = int(hp('cop_cap', 50))
-            seq, _ = train_histories(config, self.n_users, cap)
+            seq, _ = train_histories(dataloader.dataset, self.n_users, cap)
             self.graphs = CooccurrenceGraphs(seq.numpy(), self.n_items, folds=self.n_folds, topm=int(hp('cop_m', 32)))
             self.cop_w = nn.ModuleList()
             for _ in range(int(hp('hops', 2))):

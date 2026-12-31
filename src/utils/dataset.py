@@ -1,94 +1,43 @@
-# coding: utf-8
-# @email: enoche.chow@gmail.com
-#
-# updated: Mar. 25, 2022
-# Filled non-existing raw features with non-zero after encoded from encoders
+"""Chronological leave-one-out data with native backbone interaction views."""
 
-"""
-Data pre-processing
-##########################
-"""
-
+from copy import copy
+from hashlib import sha256
 from logging import getLogger
-import os
+from pathlib import Path
+
+import numpy as np
 import pandas as pd
 
 
-class RecDataset(object):
-    def __init__(self, config, df=None):
-        self.config = config
-        self.logger = getLogger()
+def _update_hash(digest, frame, fields):
+    digest.update(f'{len(frame)}:'.encode())
+    for name in fields:
+        values = frame[name].to_numpy()
+        values = values.astype('<f8' if values.dtype.kind == 'f' else '<i8', copy=False)
+        digest.update(values.tobytes())
 
-        # data path & files
-        self.dataset_name = config["dataset"]
-        self.dataset_path = os.path.abspath(config["data_path"] + self.dataset_name)
 
-        # dataframe
-        self.uid_field = self.config["USER_ID_FIELD"]
-        self.iid_field = self.config["ITEM_ID_FIELD"]
-        self.splitting_label = self.config["inter_splitting_label"]
+class InteractionView:
+    """Interactions visible to one backbone snapshot, using original user and item IDs."""
 
-        if df is not None:
-            self.df = df
-            self.inter_num = len(self.df)
-            return
-        # if all files exists
-        check_file_list = [self.config["inter_file_name"]]
-        for i in check_file_list:
-            file_path = os.path.join(self.dataset_path, i)
-            if not os.path.isfile(file_path):
-                raise ValueError("File {} not exist".format(file_path))
-
-        # load rating file from data path?
-        self.load_inter_graph(config["inter_file_name"])
-        self.inter_num = len(self.df)
-        self.item_num = int(max(self.df[self.iid_field].values)) + 1
-        self.user_num = int(max(self.df[self.uid_field].values)) + 1
-
-    def load_inter_graph(self, file_name):
-        inter_file = os.path.join(self.dataset_path, file_name)
-        cols = [self.uid_field, self.iid_field, self.splitting_label]
-        self.df = pd.read_csv(
-            inter_file, usecols=cols, sep=self.config["field_separator"]
-        )
-        if not self.df.columns.isin(cols).all():
-            raise ValueError("File {} lost some required columns.".format(inter_file))
-
-    def split(self):
-        dfs = []
-        # splitting into training/validation/test
-        for i in range(3):
-            temp_df = self.df[self.df[self.splitting_label] == i].copy()
-            temp_df.drop(self.splitting_label, inplace=True, axis=1)  # no use again
-            dfs.append(temp_df)
-        if self.config["filter_out_cod_start_users"]:
-            # filtering out new users in val/test sets
-            train_u = set(dfs[0][self.uid_field].values)
-            for i in [1, 2]:
-                dropped_inter = pd.Series(True, index=dfs[i].index)
-                dropped_inter ^= dfs[i][self.uid_field].isin(train_u)
-                dfs[i].drop(dfs[i].index[dropped_inter], inplace=True)
-
-        # wrap as RecDataset
-        full_ds = [self.copy(_) for _ in dfs]
-        return full_ds
+    def __init__(self, source, frame, *, reference, validation=None):
+        self.config = source.config
+        self.dataset_name, self.dataset_path = source.dataset_name, source.dataset_path
+        self.uid_field, self.iid_field, self.time_field = source.uid_field, source.iid_field, source.time_field
+        self.user_num, self.item_num = source.user_num, source.item_num
+        self.catalog = source.catalog
+        self.df = self.history = frame
+        self.inter_num = len(frame)
+        self.reference = reference  # train prefix only, even when scoring with the extended test history
+        self.validation = validation
+        digest = sha256(f'loo-graph-v1:{self.user_num}:{self.item_num}'.encode())
+        _update_hash(digest, frame, (self.uid_field, self.iid_field, self.time_field))
+        self.graph_signature = digest.hexdigest()[:24]
 
     def copy(self, new_df):
-        """Given a new interaction feature, return a new :class:`Dataset` object,
-        whose interaction feature is updated with `new_df`, and all the other attributes the same.
-
-        Args:
-            new_df (pandas.DataFrame): The new interaction feature need to be updated.
-
-        Returns:
-            :class:`~Dataset`: the new :class:`~Dataset` object, whose interaction feature has been updated.
-        """
-        nxt = RecDataset(self.config, new_df)
-
-        nxt.item_num = self.item_num
-        nxt.user_num = self.user_num
-        nxt.inter_num = len(new_df)
-        return nxt
+        view = copy(self)
+        view.df, view.inter_num = new_df, len(new_df)
+        return view
 
     def get_user_num(self):
         return self.user_num
@@ -97,45 +46,69 @@ class RecDataset(object):
         return self.item_num
 
     def shuffle(self):
-        """Shuffle the interaction records inplace."""
-        self.df = self.df.sample(frac=1, replace=False).reset_index(drop=True)
+        self.df = self.df.sample(frac=1, ignore_index=True)
+
+    def reference_sequences(self, limit):
+        if limit < 3:
+            raise ValueError('wrapper_history must be at least 3')
+        return [tuple(items.tail(limit)) for _, items in self.reference.groupby(self.uid_field)[self.iid_field]
+                if len(items) >= 3]
 
     def __len__(self):
         return len(self.df)
 
     def __getitem__(self, idx):
-        # Series result
         return self.df.iloc[idx]
 
-    def __repr__(self):
-        return self.__str__()
 
-    def __str__(self):
-        info = [self.dataset_name]
-        self.inter_num = len(self.df)
-        uni_u = pd.unique(self.df[self.uid_field])
-        uni_i = pd.unique(self.df[self.iid_field])
-        tmp_user_num, tmp_item_num = 0, 0
-        if self.uid_field:
-            tmp_user_num = len(uni_u)
-            avg_actions_of_users = self.inter_num / tmp_user_num
-            info.extend(
-                [
-                    "The number of users: {}".format(tmp_user_num),
-                    "Average actions of users: {}".format(avg_actions_of_users),
-                ]
-            )
-        if self.iid_field:
-            tmp_item_num = len(uni_i)
-            avg_actions_of_items = self.inter_num / tmp_item_num
-            info.extend(
-                [
-                    "The number of items: {}".format(tmp_item_num),
-                    "Average actions of items: {}".format(avg_actions_of_items),
-                ]
-            )
-        info.append("The number of inters: {}".format(self.inter_num))
-        if self.uid_field and self.iid_field:
-            sparsity = 1 - self.inter_num / tmp_user_num / tmp_item_num
-            info.append("The sparsity of the dataset: {}%".format(sparsity * 100))
-        return "\n".join(info)
+class RecDataset:
+    """Keep the final two ordered events per eligible user out of fitting."""
+
+    def __init__(self, config):
+        self.config = config
+        self.dataset_name = config['dataset']
+        self.dataset_path = str(Path(config['data_path']) / self.dataset_name)
+        uid, iid, time = (config[key] for key in ('USER_ID_FIELD', 'ITEM_ID_FIELD', 'TIME_FIELD'))
+        self.uid_field, self.iid_field, self.time_field = uid, iid, time
+        path = Path(self.dataset_path) / config['inter_file_name']
+        frame = pd.read_csv(path, sep=config['field_separator'], usecols=[uid, iid, time])
+        for field in (uid, iid):
+            if not pd.api.types.is_integer_dtype(frame[field]) or frame[field].isna().any() or frame[field].lt(0).any():
+                raise ValueError(f'{path.name}: {field} must contain nonnegative integer IDs')
+        frame[time] = pd.to_numeric(frame[time], errors='raise')
+        if frame.empty or not np.isfinite(frame[time]).all():
+            raise ValueError(f'{path.name}: expected numeric finite timestamps and at least one event')
+        self.user_num = int(frame[uid].max()) + 1
+        self.item_num = int(frame[iid].max()) + 1
+
+        distinct = frame.drop_duplicates([uid, iid, time])
+        # A timestamp containing multiple distinct items does not identify a unique next item.
+        ordered = distinct.drop_duplicates([uid, time], keep=False).sort_values([uid, time])
+        dropped_ties = len(distinct) - len(ordered)
+        enough = ordered.groupby(uid)[iid].transform('size') >= 3
+        ordered = ordered.loc[enough]
+        if ordered.empty:
+            raise ValueError('Leave-one-out needs users with at least three strictly ordered events')
+        tail = ordered.groupby(uid).cumcount(ascending=False)
+        train = ordered.loc[tail >= 2]
+        valid_events, test_events = ordered.loc[tail == 1], ordered.loc[tail == 0]
+        self.catalog = np.unique(train[iid].to_numpy(dtype=np.int64))
+        valid = valid_events.loc[valid_events[iid].isin(self.catalog)]
+        test = test_events.loc[test_events[iid].isin(self.catalog)]
+        if valid.empty or test.empty:
+            raise ValueError('Leave-one-out has no warm targets in validation or test')
+
+        self.train = InteractionView(self, train, reference=train, validation=valid)
+        self.valid, self.test = valid, test
+        # Every penultimate observation is available at test time, even if it was not scored at validation.
+        self.test_context = InteractionView(self, ordered.loc[tail >= 1], reference=train)
+        digest = sha256(f'timestamp-loo-v1:{self.user_num}:{self.item_num}'.encode())
+        _update_hash(digest, ordered, (uid, iid, time))
+        self.signature = digest.hexdigest()
+        getLogger().info('%s leave-one-out: %d train events, %d validation and %d test queries; '
+                         '%d warm catalog items, %d ambiguous events dropped, %d cold validation and %d cold test targets',
+                         self.dataset_name, len(train), len(valid), len(test), len(self.catalog), dropped_ties,
+                         len(valid_events) - len(valid), len(test_events) - len(test))
+
+    def split(self):
+        return self.train, self.valid, self.test

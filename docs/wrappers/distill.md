@@ -103,7 +103,7 @@ Setting `wrapper_kd_weight=0` skips the teacher/student comparison and returns a
 | --- | --- |
 | `forward` | A batch with user IDs in row `0` that also works with the backbone's scoring call -> `(student, teacher)`, each `[B, N]`. Called from the training path with the original training tensor. |
 | `calculate_loss` | Training triplets (including negatives for the content head) -> tuple of backbone loss components, scalar head loss, and scalar weighted KL. |
-| `full_sort_predict` | `[users, train_mask]` -> the inner model's `[B, N]` scores, without adding the teacher. |
+| `full_sort_predict` | `[users, empty_mask]` -> the inner model's `[B, N]` scores, without adding the teacher. |
 
 ## Configuration
 
@@ -117,5 +117,5 @@ Setting `wrapper_kd_weight=0` skips the teacher/student comparison and returns a
 | `wrapper_head_dim`, `wrapper_head_tau` | `64`, `0.1` | Same content head settings as `fusion`. |
 
 ```bash
-./run_improved.sh --protocol static --wrapper distill -m VBPR -d baby --cfg wrapper_kd_weight=0.3
+./run_improved.sh --wrapper distill -m VBPR -d baby --cfg wrapper_kd_weight=0.3
 ```

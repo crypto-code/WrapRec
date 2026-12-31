@@ -14,18 +14,13 @@ from utils.utils import get_local_time
 
 
 def ranked_items(model, data, batch, k):
-    """Return original catalog IDs under the active protocol's candidate policy."""
+    """Rank the train-observed catalog. Previously consumed items remain eligible."""
     scores = model.full_sort_predict(batch)
-    catalog = getattr(data, 'catalog', None)
-    if catalog is not None:
-        # Every listed item is eligible, including previous items. No held-out IDs enter the model.
-        width = min(k, len(catalog))
-        top = scores.index_select(1, catalog).topk(width, dim=1).indices
-        ranked = catalog[top]
-        return torch.nn.functional.pad(ranked, (0, k - width), value=-1) if width < k else ranked
-    row, col = batch[1]
-    scores[row, col] = -1e10
-    return scores.topk(k, dim=1).indices
+    catalog = data.catalog
+    width = min(k, len(catalog))
+    top = scores.index_select(1, catalog).topk(width, dim=1).indices
+    ranked = catalog[top]
+    return torch.nn.functional.pad(ranked, (0, k - width), value=-1) if width < k else ranked
 
 
 # These metrics are typical in topk recommendations
@@ -105,9 +100,7 @@ class TopKEvaluator(object):
                     model_name, dataset_name, idx, max_k, get_local_time()
                 ),
             )
-            feature_tag = self.config.get('feature_tag', 'raw')
-            if self.config.get('protocol', 'sequential') == 'sequential':
-                model_name = f'{model_name}-{feature_tag}'
+            model_name = f"{model_name}-{self.config.get('feature_tag', 'raw')}"
             x_df = pd.DataFrame(topk_index)
             x_df.insert(0, "id", eval_data.get_eval_users())
             x_df.columns = ["id"] + ["top_" + str(i) for i in range(max_k)]

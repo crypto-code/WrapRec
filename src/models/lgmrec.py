@@ -110,6 +110,14 @@ class LGMRec(GeneralRecommender):
             mge_feats = self.sparse_mm(self.norm_adj, mge_feats)
         return mge_feats
     
+    def _assign_hyperedges(self, logits, slot):
+        if self.training:
+            return F.gumbel_softmax(logits, self.tau, dim=1, hard=False)
+        # Pin the inference draw so changing evaluation batches or reloading does not change rankings.
+        rng = torch.Generator().manual_seed(slot)
+        noise = torch.empty(logits.shape, device='cpu', dtype=torch.float32).exponential_(generator=rng).log_()
+        return ((logits - noise.to(logits)) / self.tau).softmax(dim=1)
+
     def forward(self):
         uv_hyper_embs = iv_hyper_embs = ut_hyper_embs = it_hyper_embs = None
 
@@ -117,13 +125,13 @@ class LGMRec(GeneralRecommender):
         if self.v_feat is not None:
             iv_hyper = torch.mm(self.image_embedding.weight, self.v_hyper)
             uv_hyper = self.sparse_mm(self.adj, iv_hyper)
-            iv_hyper = F.gumbel_softmax(iv_hyper, self.tau, dim=1, hard=False)
-            uv_hyper = F.gumbel_softmax(uv_hyper, self.tau, dim=1, hard=False)
+            iv_hyper = self._assign_hyperedges(iv_hyper, 0)
+            uv_hyper = self._assign_hyperedges(uv_hyper, 1)
         if self.t_feat is not None:
             it_hyper = torch.mm(self.text_embedding.weight, self.t_hyper)
             ut_hyper = self.sparse_mm(self.adj, it_hyper)
-            it_hyper = F.gumbel_softmax(it_hyper, self.tau, dim=1, hard=False)
-            ut_hyper = F.gumbel_softmax(ut_hyper, self.tau, dim=1, hard=False)
+            it_hyper = self._assign_hyperedges(it_hyper, 2)
+            ut_hyper = self._assign_hyperedges(ut_hyper, 3)
         
         # CGE: collaborative graph embedding
         cge_embs = self.cge()
@@ -198,7 +206,7 @@ class LGMRec(GeneralRecommender):
 
     def full_sort_predict(self, interaction):
         user = interaction[0]
-        user_embs, item_embs, _ = self.forward()
+        user_embs, item_embs, _ = self.eval_embedding(self.forward)
         scores = torch.matmul(user_embs[user], item_embs.T)
         return scores
 

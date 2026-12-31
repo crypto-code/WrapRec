@@ -47,7 +47,8 @@ class MSCA(GeneralRecommender):
         self._dataset_path = dataset_path
         # '_cooc2': graph keeps only item pairs co-occurring > 1 times (official MSCA rule);
         # the legacy 'struct_adj_{k}.pt' cache was built without that filter and must not be reused.
-        struct_adj_file = os.path.join(self.cache_dir(dataset_path), 'struct_adj_{}_cooc2.pt'.format(self.knn_k))
+        struct_adj_file = os.path.join(self.interaction_cache_dir(dataset_path),
+                                       'struct_adj_{}_cooc2.pt'.format(self.knn_k))
 
         # construct normalized interaction matrix and adjacency matrix
         self.norm_R, self.norm_adj = self.get_norm_adj_mat()

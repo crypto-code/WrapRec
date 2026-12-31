@@ -27,8 +27,8 @@ def quick_start(model, dataset, config_dict, save_model=True, mg=False, monitor=
     logger.info(config)
 
     train_data, valid_data, test_data = make_loaders(config)
-    if monitor and config.get('protocol', 'sequential') == 'sequential':
-        monitor.sequence_signature = config['sequence_signature']
+    if monitor:
+        monitor.next_item_signature = config['next_item_signature']
 
     ############ Dataset loadded, run model
     hyper_ret = []
@@ -80,6 +80,7 @@ def quick_start(model, dataset, config_dict, save_model=True, mg=False, monitor=
 
         # trainer loading and initialization
         trainer = get_trainer()(config, model, mg)
+        del model  # the trainer releases the validation snapshot before constructing the test snapshot
         # debug
         # model training
         best_valid_score, best_valid_result, best_test_upon_valid = trainer.fit(

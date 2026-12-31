@@ -101,5 +101,5 @@ In addition to the [CHASE settings](chase.md#configuration):
 | `wrapper_kd_floor` | `1.0` | Student row-standardization floor; the teacher uses `wrapper_g_floor`. |
 
 ```bash
-./run_improved.sh --protocol static --wrapper muse -m BPR -d baby --device auto --no-dashboard
+./run_improved.sh --wrapper muse -m BPR -d baby --device auto --no-dashboard
 ```

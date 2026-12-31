@@ -12,9 +12,9 @@ WrapRec's default `--device auto` selects **CUDA -> MPS -> CPU**. The resolved d
 For example, after [installing](README.md#install) and [preparing Baby](DATA_PIPELINE.md#prepare-a-dataset):
 
 ```bash
-./run_baseline.sh -d baby --device mps --no-dashboard
-./run_improved.sh --wrapper adapter -d baby --device mps --no-dashboard
-python scripts/eval_significance.py --wrapper adapter -d baby --device mps
+./run_baseline.sh -m VBPR -d baby --device mps --no-dashboard
+./run_improved.sh --wrapper adapter -m VBPR -d baby --device mps --no-dashboard
+python scripts/eval_significance.py --wrapper adapter -m VBPR -d baby --device mps
 ```
 
 These commands can reuse stored results. To exercise a fresh run, use `--force_retrain` for the selected cell; it replaces that cell's saved result. For a separate check, use the [demo dataset](CONTRIBUTING.md#prepare-the-demo-inputs) or the smoke test below.
@@ -48,13 +48,13 @@ Start `elec` separately with `--jobs 1`, a smaller training batch (for example `
 
 ## Verify on a Mac
 
-The smoke checker disables implicit MPS fallback. By default it generates a temporary chronological fixture and checks MMSeq and its compatible wrappers for cold scoring, finite gradients, checkpoint reload and a resumed optimizer step. Use `--protocol static` to check the original baseline suite and the static wrappers on VBPR. `--matrix` uses all selected backbones instead of the default wrapper backbone; unsupported pairings are marked `SKIP`.
+The smoke checker disables implicit MPS fallback. It generates a temporary leave-one-out fixture and checks the selected baseline models and wrappers for cold scoring, finite gradients, checkpoint reload and a resumed optimizer step. With no model selection, it checks the 21 raw backbones and uses VBPR as the default wrapper backbone. `--matrix` tests wrapper combinations across all selected backbones; unsupported pairings are marked `SKIP`.
 
 ```bash
 python scripts/check_devices.py --device mps
 python scripts/check_devices.py --device mps --data-dir data --dataset baby --steps 1 --baselines-only
 ```
 
-The second command uses the full Baby tables, linked into a temporary directory. For the original static protocol, all 21 baseline models and BPR with MUSE previously passed short train/score/reload checks on full Baby on the Intel Radeon Pro 5500M with PyTorch 2.2.2 and NumPy 1.26.4. Those results do not measure sequential training.
+The second command uses the full Baby tables, linked into a temporary directory. Earlier short train/score/reload checks on Intel Radeon Pro 5500M used the original supplied splits; they do not validate the new leave-one-out runs.
 
 Sampled live MPS tensor allocations during short Baby smoke cycles (one initial training batch of 512, evaluation batches of 64, reload and a resumed step): BPR **38 MiB**, MGCN **729 MiB**, VBPR + Adapter **1,028 MiB**. These are sampled tensor-memory peaks, not the GPU driver's total reserved memory or full-dataset training requirements.
