@@ -5,23 +5,32 @@ Paper: Multi-Modal Variational Graph Auto-Encoder for Recommendation Systems
 IEEE TMM'21
 """
 
-import os
+import math
+
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.nn import Parameter
-from torch_geometric.nn.conv import MessagePassing
-from torch_geometric.utils import remove_self_loops, add_self_loops, degree
-from torch_geometric.nn.inits import uniform
-from torch.autograd import Variable
 
 from common.abstract_recommender import GeneralRecommender
-from common.loss import BPRLoss, EmbLoss
-from common.init import xavier_uniform_initialization
+from utils.graph_ops import sparse_mm
 
 EPS = 1e-15
 MAX_LOGVAR = 10
+
+
+def _mean_adjacency(edge_index, n_nodes):
+    """Source-to-target mean aggregation, with exactly one self-loop per node."""
+    source, target = edge_index
+    other = source != target
+    nodes = torch.arange(n_nodes, device=edge_index.device)
+    source = torch.cat((source[other], nodes))
+    target = torch.cat((target[other], nodes))
+    degree = torch.bincount(target, minlength=n_nodes).float()
+    # COO multiplication gathers columns (sources) and reduces to rows (targets).
+    index = torch.stack((target, source))
+    return torch.sparse_coo_tensor(index, degree[target].reciprocal(), (n_nodes, n_nodes)).coalesce()
 
 
 class MVGAE(GeneralRecommender):
@@ -36,7 +45,6 @@ class MVGAE(GeneralRecommender):
         num_user = self.n_users
         num_item = self.n_items
         num_layer = config['n_layers'][0] if isinstance(config['n_layers'], list) else config['n_layers']
-        self.aggr_mode = 'mean'
         self.concate = False
         self.dim_x = config['embedding_size']
         self.beta = config['beta'][0] if isinstance(config['beta'], list) else config['beta']
@@ -55,22 +63,21 @@ class MVGAE(GeneralRecommender):
         self.in_batch_max_neg = bool(config['in_batch_max_neg']) if config['in_batch_max_neg'] is not None else False
         # packing interaction in training into edge_index
         train_interactions = dataset.inter_matrix(form='coo').astype(np.float32)
-        edge_index = torch.tensor(self.pack_edge_index(train_interactions), dtype=torch.long)
-        self.edge_index = edge_index.t().contiguous().to(self.device)
-        self.edge_index = torch.cat((self.edge_index, self.edge_index[[1, 0]]), dim=1)
+        edge_index = torch.as_tensor(self.pack_edge_index(train_interactions), dtype=torch.long).T
+        edge_index = torch.cat((edge_index, edge_index.flip(0)), dim=1)
+        adj = self.sparse_adj_to_device(_mean_adjacency(edge_index, num_user + num_item))
         if self.v_feat is not None:
-            self.v_gcn = GCN(self.device, self.v_feat, self.edge_index, self.batch_size, num_user, num_item, self.dim_x,
-                             self.aggr_mode, self.concate, num_layer=num_layer, dim_latent=128,
+            self.v_gcn = GCN(self.device, self.v_feat, adj, self.batch_size, num_user, num_item, self.dim_x,
+                             self.concate, num_layer=num_layer, dim_latent=128,
                              learn_pref=self.learn_id_pref)  # 256)
         if self.t_feat is not None:
-            self.t_gcn = GCN(self.device, self.t_feat, self.edge_index, self.batch_size, num_user, num_item, self.dim_x,
-                             self.aggr_mode, self.concate, num_layer=num_layer, dim_latent=128,
+            self.t_gcn = GCN(self.device, self.t_feat, adj, self.batch_size, num_user, num_item, self.dim_x,
+                             self.concate, num_layer=num_layer, dim_latent=128,
                              learn_pref=self.learn_id_pref)  # 256)
         # `collaborative` is owned (registered once) here and passed to c_gcn.forward(); storing it inside c_gcn
         # too would duplicate it in the state_dict (and a buffer copy would go stale after .to(device)).
-        self.c_gcn = GCN(self.device, self.collaborative, self.edge_index, self.batch_size, num_user, num_item,
-                         self.dim_x,
-                         self.aggr_mode, self.concate, num_layer=num_layer, dim_latent=128,
+        self.c_gcn = GCN(self.device, self.collaborative, adj, self.batch_size, num_user, num_item,
+                         self.dim_x, self.concate, num_layer=num_layer, dim_latent=128,
                          learn_pref=self.learn_id_pref, external_features=True)  # 256)
         self.result_embed = nn.init.xavier_normal_(torch.rand((num_user + num_item, self.dim_x))).to(self.device)
         self._eval_embed = None  # deterministic (eval-mode) embeddings, rebuilt after every train/eval switch
@@ -224,7 +231,7 @@ class MVGAE(GeneralRecommender):
 
 
 class GCN(torch.nn.Module):
-    def __init__(self, device, features, edge_index, batch_size, num_user, num_item, dim_id, aggr_mode, concate,
+    def __init__(self, device, features, adj, batch_size, num_user, num_item, dim_id, concate,
                  num_layer, dim_latent=None, learn_pref=True, external_features=False):
         super(GCN, self).__init__()
         self.device = device
@@ -234,9 +241,8 @@ class GCN(torch.nn.Module):
         self.dim_id = dim_id
         self.dim_feat = features.size(1)
         self.dim_latent = dim_latent
-        self.edge_index = edge_index
+        self.adj = adj  # shared across modalities, rebuilt from the interaction snapshot on reload
         self.features = None if external_features else features  # external: passed to forward()
-        self.aggr_mode = aggr_mode
         self.concate = concate
         self.num_layer = num_layer
 
@@ -245,7 +251,7 @@ class GCN(torch.nn.Module):
             self._set_preference(nn.init.xavier_normal_(torch.rand((num_user, self.dim_latent))), learn_pref)
             self.MLP = nn.Linear(self.dim_feat, self.dim_latent)
             nn.init.xavier_normal_(self.MLP.weight)
-            self.conv_embed_1 = BaseModel(self.dim_latent, self.dim_id, aggr=self.aggr_mode)
+            self.conv_embed_1 = BaseModel(self.dim_latent, self.dim_id)
             nn.init.xavier_normal_(self.conv_embed_1.weight)
             self.linear_layer1 = nn.Linear(self.dim_latent, self.dim_id)
             nn.init.xavier_normal_(self.linear_layer1.weight)
@@ -255,7 +261,7 @@ class GCN(torch.nn.Module):
 
         else:
             self._set_preference(nn.init.xavier_normal_(torch.rand((num_user, self.dim_feat))), learn_pref)
-            self.conv_embed_1 = BaseModel(self.dim_feat, self.dim_id, aggr=self.aggr_mode)
+            self.conv_embed_1 = BaseModel(self.dim_feat, self.dim_id)
             nn.init.xavier_normal_(self.conv_embed_1.weight)
             self.linear_layer1 = nn.Linear(self.dim_feat, self.dim_id)
             nn.init.xavier_normal_(self.linear_layer1.weight)
@@ -263,7 +269,7 @@ class GCN(torch.nn.Module):
                 self.dim_id, self.dim_id)
             nn.init.xavier_normal_(self.g_layer1.weight)
 
-        self.conv_embed_2 = BaseModel(self.dim_id, self.dim_id, aggr=self.aggr_mode)
+        self.conv_embed_2 = BaseModel(self.dim_id, self.dim_id)
         nn.init.xavier_normal_(self.conv_embed_2.weight)
         self.linear_layer2 = nn.Linear(self.dim_id, self.dim_id)
         nn.init.xavier_normal_(self.linear_layer2.weight)
@@ -271,14 +277,14 @@ class GCN(torch.nn.Module):
                                                                                                          self.dim_id)
         # nn.init.xavier_normal_(self.g_layer2.weight)
 
-        self.conv_embed_4 = BaseModel(self.dim_id, self.dim_id, aggr=self.aggr_mode)
+        self.conv_embed_4 = BaseModel(self.dim_id, self.dim_id)
         nn.init.xavier_normal_(self.conv_embed_4.weight)
         self.linear_layer4 = nn.Linear(self.dim_id, self.dim_id)
         nn.init.xavier_normal_(self.linear_layer4.weight)
         self.g_layer4 = nn.Linear(self.dim_id + self.dim_id, self.dim_id) if self.concate else nn.Linear(self.dim_id,
                                                                                                          self.dim_id)
         nn.init.xavier_normal_(self.g_layer4.weight)
-        self.conv_embed_5 = BaseModel(self.dim_id, self.dim_id, aggr=self.aggr_mode)
+        self.conv_embed_5 = BaseModel(self.dim_id, self.dim_id)
         nn.init.xavier_normal_(self.conv_embed_5.weight)
         self.linear_layer5 = nn.Linear(self.dim_id, self.dim_id)
         nn.init.xavier_normal_(self.linear_layer5.weight)
@@ -304,7 +310,7 @@ class GCN(torch.nn.Module):
         # print(x)
 
         if self.num_layer > 0:
-            h = F.leaky_relu(self.conv_embed_1(x, self.edge_index))
+            h = F.leaky_relu(self.conv_embed_1(x, self.adj))
             x_hat = F.leaky_relu(self.linear_layer1(x))
             x = F.leaky_relu(self.g_layer1(torch.cat((h, x_hat), dim=1))) if self.concate else F.leaky_relu(
                 self.g_layer1(h))
@@ -312,19 +318,19 @@ class GCN(torch.nn.Module):
             del h
 
         if self.num_layer > 1:
-            h = F.leaky_relu(self.conv_embed_2(x, self.edge_index))
+            h = F.leaky_relu(self.conv_embed_2(x, self.adj))
             x_hat = F.leaky_relu(self.linear_layer2(x))
             x = F.leaky_relu(self.g_layer2(torch.cat((h, x_hat), dim=1))) if self.concate else F.leaky_relu(
                 self.g_layer2(h))
             del h
             del x_hat
 
-        mu = F.leaky_relu(self.conv_embed_4(x, self.edge_index))
+        mu = F.leaky_relu(self.conv_embed_4(x, self.adj))
         x_hat = F.leaky_relu(self.linear_layer4(x))
         mu = self.g_layer4(torch.cat((mu, x_hat), dim=1)) if self.concate else self.g_layer4(mu) + x_hat
         del x_hat
 
-        logvar = F.leaky_relu(self.conv_embed_5(x, self.edge_index))
+        logvar = F.leaky_relu(self.conv_embed_5(x, self.adj))
         x_hat = F.leaky_relu(self.linear_layer5(x))
         logvar = self.g_layer5(torch.cat((logvar, x_hat), dim=1)) if self.concate else self.g_layer5(logvar) + x_hat
         del x_hat
@@ -350,10 +356,9 @@ class ProductOfExperts(torch.nn.Module):
         return pd_mu, pd_logvar, pd_var
 
 
-class BaseModel(MessagePassing):
-    def __init__(self, in_channels, out_channels, normalize=True, bias=True, aggr='add', **kwargs):
-        super(BaseModel, self).__init__(aggr=aggr, **kwargs)
-        self.aggr = aggr
+class BaseModel(nn.Module):
+    def __init__(self, in_channels, out_channels, normalize=True, bias=True):
+        super().__init__()
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.normalize = normalize
@@ -365,28 +370,15 @@ class BaseModel(MessagePassing):
         self.reset_parameters()
 
     def reset_parameters(self):
-        uniform(self.in_channels, self.weight)
-        uniform(self.in_channels, self.bias)
+        bound = 1.0 / math.sqrt(self.in_channels)
+        nn.init.uniform_(self.weight, -bound, bound)
+        if self.bias is not None:
+            nn.init.uniform_(self.bias, -bound, bound)
 
-    def forward(self, x, edge_index, size=None):
-        if size is None:
-            edge_index, _ = remove_self_loops(edge_index)
-            edge_index, _ = add_self_loops(edge_index.long(), num_nodes=x.size(0))
-            edge_index = edge_index.long()
+    def forward(self, x, adj):
         x = x.unsqueeze(-1) if x.dim() == 1 else x
         x = torch.matmul(x, self.weight)
-        return self.propagate(edge_index, size=(x.size(0), x.size(0)), x=x)
-
-    def message(self, x_j, edge_index, size):
-        if self.aggr == 'add':
-            row, col = edge_index
-            deg = degree(row, size[0], dtype=x_j.dtype)
-            deg_inv_sqrt = deg.pow(-0.5)
-            norm = deg_inv_sqrt[row] * deg_inv_sqrt[col]
-            return norm.view(-1, 1) * x_j
-        return x_j
-
-    def update(self, aggr_out):
+        aggr_out = sparse_mm(adj.to(dtype=x.dtype), x)
         if self.bias is not None:
             aggr_out = aggr_out + self.bias
         if self.normalize:
